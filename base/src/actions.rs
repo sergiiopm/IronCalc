@@ -4,7 +4,9 @@ use crate::cf_types::{CfRule, Cfvo};
 use crate::constants::{LAST_COLUMN, LAST_ROW};
 use crate::cut_paste::cf_sqref_anchor;
 use crate::expressions::parser::displace::{displaced_node, Displacement};
-use crate::expressions::parser::static_analysis::{run_static_analysis_on_node, StaticResult};
+use crate::expressions::parser::static_analysis::{
+    is_dynamic_formula, run_static_analysis_on_node,
+};
 use crate::expressions::parser::stringify::{to_string_displaced, DisplaceData};
 use crate::expressions::parser::Parser as ExprParser;
 use crate::expressions::types::CellReferenceRC;
@@ -500,7 +502,7 @@ impl<'a> Model<'a> {
                 continue;
             };
             let static_result = run_static_analysis_on_node(&new_node);
-            let is_dynamic = !matches!(static_result, StaticResult::Scalar);
+            let is_dynamic = is_dynamic_formula(&new_node, &static_result);
             let new_formula = self.shared_formula_index(sheet, new_node, static_result)?;
             self.set_cell_formula_index(sheet, row, column, new_formula, is_dynamic)?;
             if new_formula != formula {
@@ -522,10 +524,8 @@ impl<'a> Model<'a> {
         formulas: &[DisplacedFormula],
     ) -> Result<(), String> {
         for d in formulas {
-            let is_dynamic = !matches!(
-                self.parsed_formulas[d.sheet as usize][d.formula as usize].1,
-                StaticResult::Scalar
-            );
+            let (node, static_result) = &self.parsed_formulas[d.sheet as usize][d.formula as usize];
+            let is_dynamic = is_dynamic_formula(node, static_result);
             self.set_cell_formula_index(d.sheet, d.row, d.column, d.formula, is_dynamic)?;
         }
         Ok(())

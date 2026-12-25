@@ -12,6 +12,7 @@ mod test_issue_155;
 mod test_issue_483;
 mod test_lambda;
 mod test_languages;
+mod test_legacy_formulas;
 mod test_let;
 mod test_locales;
 mod test_move_formula;

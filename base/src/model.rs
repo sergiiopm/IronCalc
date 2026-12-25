@@ -6,7 +6,9 @@ use std::sync::Arc;
 use std::vec::Vec;
 
 use crate::arithmetic::power;
-use crate::expressions::parser::static_analysis::run_static_analysis_on_node;
+use crate::expressions::parser::static_analysis::{
+    is_dynamic_formula, run_static_analysis_on_node,
+};
 use crate::{
     calc_result::{CalcResult, Range},
     cell::CellValue,
@@ -3153,7 +3155,7 @@ impl<'a> Model<'a> {
             }
         }
         let static_result = run_static_analysis_on_node(&parsed_formula);
-        let is_dynamic = !matches!(static_result, StaticResult::Scalar);
+        let is_dynamic = is_dynamic_formula(&parsed_formula, &static_result);
 
         let formula_index = self.shared_formula_index(sheet, parsed_formula, static_result)?;
         let worksheet = self.workbook.worksheet_mut(sheet)?;
