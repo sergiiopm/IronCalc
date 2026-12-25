@@ -221,9 +221,11 @@ pub(crate) fn parse_range(formula: &str) -> Result<(i32, i32, i32, i32), String>
     }
 }
 
+/// Case-insensitive, like the names of the tables
 fn get_table_column_by_name(table_column_name: &str, table: &Table) -> Option<i32> {
+    let table_column_name = table_column_name.to_lowercase();
     for (index, table_column) in table.columns.iter().enumerate() {
-        if table_column.name == table_column_name {
+        if table_column.name.to_lowercase() == table_column_name {
             return Some(index as i32);
         }
     }
@@ -1352,11 +1354,9 @@ impl<'a> Parser<'a> {
                         sheet: None,
                     });
                 }
-                let name_lower = name.to_lowercase();
-                for table_name in self.tables.keys() {
-                    if table_name.to_lowercase() == name_lower {
-                        return Ok(Node::TableNameKind(name));
-                    }
+                // `Table1` is the same as `Table1[]`
+                if self.get_table(&name).is_some() {
+                    return self.parse_structured_reference(&name, None, None);
                 }
                 // xlpm: Excel Lambda Parameter
                 let name = name.trim_start_matches("_xlpm.").to_string();
@@ -1533,193 +1533,216 @@ impl<'a> Parser<'a> {
                 specifier,
                 table_reference,
             } => {
-                // We will try to convert to a normal reference
-                // table_name[column_name] => cell1:cell2
-                // table_name[[#This Row], [column_name]:[column_name]] => cell1:cell2
-                let context = &self.context;
-                let context_sheet_index = match self.get_sheet_index_by_name(&context.sheet) {
-                    Some(i) => i,
-                    None => {
-                        return Err(ParseError {
-                            formula: self.lexer.get_formula(),
-                            expecting: vec![ExpectedTokens::Other],
-                            position: 0,
-                            message: format!("sheet not found: {}", context.sheet),
-                        });
-                    }
-                };
-                // table-name => table
-                let table = match self.tables.get(&table_name) {
-                    Some(t) => t,
-                    None => {
-                        let message = format!(
-                            "Table not found: '{table_name}' at '{}!{}{}'",
-                            context.sheet,
-                            number_to_column(context.column)
-                                .unwrap_or(format!("{}", context.column)),
-                            context.row
-                        );
-                        return Err(ParseError {
-                            formula: self.lexer.get_formula(),
-                            expecting: vec![ExpectedTokens::Other],
-                            position: 0,
-                            message,
-                        });
-                    }
-                };
-                let table_sheet_index = match self.get_sheet_index_by_name(&table.sheet_name) {
-                    Some(i) => i,
-                    None => {
-                        return Err(ParseError {
-                            formula: self.lexer.get_formula(),
-                            expecting: vec![ExpectedTokens::Other],
-                            position: 0,
-                            message: format!("table sheet not found: {}", table.sheet_name),
-                        });
-                    }
-                };
+                return self.parse_structured_reference(&table_name, specifier, table_reference);
+            }
+        };
+        Ok(node)
+    }
 
-                let sheet_name = if table_sheet_index == context_sheet_index {
-                    None
-                } else {
-                    Some(table.sheet_name.clone())
-                };
+    /// The table with that name. Case-insensitive.
+    fn get_table(&self, name: &str) -> Option<&Table> {
+        self.tables.get(name).or_else(|| {
+            let name = name.to_lowercase();
+            self.tables
+                .iter()
+                .find(|(table_name, _)| table_name.to_lowercase() == name)
+                .map(|(_, table)| table)
+        })
+    }
 
-                // context must be with tables.reference
-                #[allow(clippy::expect_used)]
-                let (column_start, mut row_start, column_end, mut row_end) =
-                    parse_range(&table.reference).expect("Failed parsing range");
+    fn parse_structured_reference(
+        &self,
+        table_name: &str,
+        specifier: Option<token::TableSpecifier>,
+        table_reference: Option<TableReference>,
+    ) -> ParseResult<Node> {
+        // We will try to convert to a normal reference
+        // table_name[column_name] => cell1:cell2
+        // table_name[[#This Row], [column_name]:[column_name]] => cell1:cell2
+        let context = &self.context;
+        let context_sheet_index = match self.get_sheet_index_by_name(&context.sheet) {
+            Some(i) => i,
+            None => {
+                return Err(ParseError {
+                    formula: self.lexer.get_formula(),
+                    expecting: vec![ExpectedTokens::Other],
+                    position: 0,
+                    message: format!("sheet not found: {}", context.sheet),
+                });
+            }
+        };
+        // table-name => table
+        let table = match self.get_table(table_name) {
+            Some(t) => t,
+            None => {
+                let message = format!(
+                    "Table not found: '{table_name}' at '{}!{}{}'",
+                    context.sheet,
+                    number_to_column(context.column).unwrap_or(format!("{}", context.column)),
+                    context.row
+                );
+                return Err(ParseError {
+                    formula: self.lexer.get_formula(),
+                    expecting: vec![ExpectedTokens::Other],
+                    position: 0,
+                    message,
+                });
+            }
+        };
+        let table_sheet_index = match self.get_sheet_index_by_name(&table.sheet_name) {
+            Some(i) => i,
+            None => {
+                return Err(ParseError {
+                    formula: self.lexer.get_formula(),
+                    expecting: vec![ExpectedTokens::Other],
+                    position: 0,
+                    message: format!("table sheet not found: {}", table.sheet_name),
+                });
+            }
+        };
 
-                let totals_row_count = table.totals_row_count as i32;
-                let header_row_count = table.header_row_count as i32;
-                row_end -= totals_row_count;
+        let sheet_name = if table_sheet_index == context_sheet_index {
+            None
+        } else {
+            Some(table.sheet_name.clone())
+        };
 
-                match specifier {
-                    Some(token::TableSpecifier::ThisRow) => {
-                        row_start = context.row;
-                        row_end = context.row;
-                    }
-                    Some(token::TableSpecifier::Totals) => {
-                        if totals_row_count != 0 {
-                            row_start = row_end + 1;
-                            row_end = row_start;
-                        } else {
-                            // Table1[#Totals] is #REF! if Table1 does not have totals
-                            return Ok(Node::ErrorKind(token::Error::REF));
-                        }
-                    }
-                    Some(token::TableSpecifier::Headers) => {
-                        row_end = row_start;
-                    }
-                    Some(token::TableSpecifier::Data) => {
-                        row_start += header_row_count;
-                    }
-                    Some(token::TableSpecifier::All) => {
-                        if totals_row_count != 0 {
-                            row_end += 1;
-                        }
-                    }
-                    Some(token::TableSpecifier::HeadersData) => {}
-                    Some(token::TableSpecifier::DataTotals) => {
-                        row_start += header_row_count;
-                        if totals_row_count != 0 {
-                            row_end += 1;
-                        }
-                    }
-                    None => {
-                        // skip the headers
-                        row_start += header_row_count;
-                    }
+        // context must be with tables.reference
+        #[allow(clippy::expect_used)]
+        let (column_start, mut row_start, column_end, mut row_end) =
+            parse_range(&table.reference).expect("Failed parsing range");
+
+        let totals_row_count = table.totals_row_count as i32;
+        let header_row_count = table.header_row_count as i32;
+        row_end -= totals_row_count;
+
+        match specifier {
+            Some(token::TableSpecifier::ThisRow) => {
+                // Only the rows with the data of the table have a "this row"
+                if !(row_start + header_row_count..=row_end).contains(&context.row) {
+                    return Ok(Node::ErrorKind(token::Error::VALUE));
                 }
-                match table_reference {
-                    None => Node::RangeKind {
+                row_start = context.row;
+                row_end = context.row;
+            }
+            Some(token::TableSpecifier::Totals) => {
+                if totals_row_count != 0 {
+                    row_start = row_end + 1;
+                    row_end = row_start;
+                } else {
+                    // Table1[#Totals] is #REF! if Table1 does not have totals
+                    return Ok(Node::ErrorKind(token::Error::REF));
+                }
+            }
+            Some(token::TableSpecifier::Headers) => {
+                if header_row_count == 0 {
+                    return Ok(Node::ErrorKind(token::Error::REF));
+                }
+                row_end = row_start;
+            }
+            Some(token::TableSpecifier::Data) => {
+                row_start += header_row_count;
+            }
+            Some(token::TableSpecifier::All) => {
+                if totals_row_count != 0 {
+                    row_end += 1;
+                }
+            }
+            Some(token::TableSpecifier::HeadersData) => {}
+            Some(token::TableSpecifier::DataTotals) => {
+                row_start += header_row_count;
+                if totals_row_count != 0 {
+                    row_end += 1;
+                }
+            }
+            None => {
+                // skip the headers
+                row_start += header_row_count;
+            }
+        }
+        let node = match table_reference {
+            None => Node::RangeKind {
+                sheet_name,
+                sheet_index: table_sheet_index,
+                absolute_row1: true,
+                absolute_column1: true,
+                row1: row_start,
+                column1: column_start,
+                absolute_row2: true,
+                absolute_column2: true,
+                row2: row_end,
+                column2: column_end,
+            },
+            Some(TableReference::ColumnReference(s)) => {
+                let column_index = match get_table_column_by_name(&s, table) {
+                    Some(s) => s + column_start,
+                    None => {
+                        return Err(ParseError {
+                            formula: self.lexer.get_formula(),
+                            expecting: vec![ExpectedTokens::Other],
+                            position: self.lexer.get_position() as usize,
+                            message: format!("Expecting column: {s} in table {table_name}"),
+                        });
+                    }
+                };
+                if row_start == row_end {
+                    return Ok(Node::ReferenceKind {
                         sheet_name,
                         sheet_index: table_sheet_index,
-                        absolute_row1: true,
-                        absolute_column1: true,
-                        row1: row_start,
-                        column1: column_start,
-                        absolute_row2: true,
-                        absolute_column2: true,
-                        row2: row_end,
-                        column2: column_end,
-                    },
-                    Some(TableReference::ColumnReference(s)) => {
-                        let column_index = match get_table_column_by_name(&s, table) {
-                            Some(s) => s + column_start,
-                            None => {
-                                return Err(ParseError {
-                                    formula: self.lexer.get_formula(),
-                                    expecting: vec![ExpectedTokens::Other],
-                                    position: self.lexer.get_position() as usize,
-                                    message: format!("Expecting column: {s} in table {table_name}"),
-                                });
-                            }
-                        };
-                        if row_start == row_end {
-                            return Ok(Node::ReferenceKind {
-                                sheet_name,
-                                sheet_index: table_sheet_index,
-                                absolute_row: true,
-                                absolute_column: true,
-                                row: row_start,
-                                column: column_index,
-                            });
-                        }
-                        Node::RangeKind {
-                            sheet_name,
-                            sheet_index: table_sheet_index,
-                            absolute_row1: true,
-                            absolute_column1: true,
-                            row1: row_start,
-                            column1: column_index,
-                            absolute_row2: true,
-                            absolute_column2: true,
-                            row2: row_end,
-                            column2: column_index,
-                        }
+                        absolute_row: true,
+                        absolute_column: true,
+                        row: row_start,
+                        column: column_index,
+                    });
+                }
+                Node::RangeKind {
+                    sheet_name,
+                    sheet_index: table_sheet_index,
+                    absolute_row1: true,
+                    absolute_column1: true,
+                    row1: row_start,
+                    column1: column_index,
+                    absolute_row2: true,
+                    absolute_column2: true,
+                    row2: row_end,
+                    column2: column_index,
+                }
+            }
+            Some(TableReference::RangeReference((left, right))) => {
+                let left_column_index = match get_table_column_by_name(&left, table) {
+                    Some(f) => f + column_start,
+                    None => {
+                        return Err(ParseError {
+                            formula: self.lexer.get_formula(),
+                            expecting: vec![ExpectedTokens::Other],
+                            position: self.lexer.get_position() as usize,
+                            message: format!("Expecting column: {left} in table {table_name}"),
+                        });
                     }
-                    Some(TableReference::RangeReference((left, right))) => {
-                        let left_column_index = match get_table_column_by_name(&left, table) {
-                            Some(f) => f + column_start,
-                            None => {
-                                return Err(ParseError {
-                                    formula: self.lexer.get_formula(),
-                                    expecting: vec![ExpectedTokens::Other],
-                                    position: self.lexer.get_position() as usize,
-                                    message: format!(
-                                        "Expecting column: {left} in table {table_name}"
-                                    ),
-                                });
-                            }
-                        };
+                };
 
-                        let right_column_index = match get_table_column_by_name(&right, table) {
-                            Some(f) => f + column_start,
-                            None => {
-                                return Err(ParseError {
-                                    formula: self.lexer.get_formula(),
-                                    expecting: vec![ExpectedTokens::Other],
-                                    position: self.lexer.get_position() as usize,
-                                    message: format!(
-                                        "Expecting column: {right} in table {table_name}"
-                                    ),
-                                });
-                            }
-                        };
-                        Node::RangeKind {
-                            sheet_name,
-                            sheet_index: table_sheet_index,
-                            absolute_row1: true,
-                            absolute_column1: true,
-                            row1: row_start,
-                            column1: left_column_index,
-                            absolute_row2: true,
-                            absolute_column2: true,
-                            row2: row_end,
-                            column2: right_column_index,
-                        }
+                let right_column_index = match get_table_column_by_name(&right, table) {
+                    Some(f) => f + column_start,
+                    None => {
+                        return Err(ParseError {
+                            formula: self.lexer.get_formula(),
+                            expecting: vec![ExpectedTokens::Other],
+                            position: self.lexer.get_position() as usize,
+                            message: format!("Expecting column: {right} in table {table_name}"),
+                        });
                     }
+                };
+                Node::RangeKind {
+                    sheet_name,
+                    sheet_index: table_sheet_index,
+                    absolute_row1: true,
+                    absolute_column1: true,
+                    row1: row_start,
+                    column1: left_column_index,
+                    absolute_row2: true,
+                    absolute_column2: true,
+                    row2: row_end,
+                    column2: right_column_index,
                 }
             }
         };

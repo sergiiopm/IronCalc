@@ -852,7 +852,8 @@ fn args_signature_sheet(arg_count: usize) -> Vec<Signature> {
     if arg_count == 0 {
         vec![]
     } else if arg_count == 1 {
-        vec![Signature::Scalar]
+        // A range too: it is the sheet of its first cell
+        vec![Signature::Vector]
     } else {
         vec![Signature::Error; arg_count]
     }

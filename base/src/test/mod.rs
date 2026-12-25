@@ -90,6 +90,7 @@ mod test_shared_formulas;
 mod test_sheet_markup;
 mod test_sheets;
 mod test_statistical_functions;
+mod test_structured_references;
 mod test_styles;
 mod test_sumsq;
 mod test_texts_as_numbers;

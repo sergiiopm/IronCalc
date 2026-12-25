@@ -5,6 +5,7 @@ use ironcalc_base::types::{Table, TableColumn, TableStyleInfo};
 
 use crate::error::XlsxError;
 
+use super::shared_strings::decode_xlsx_escapes;
 use super::util::{get_bool, get_bool_false};
 
 // <table name="Table" displayName="Table" totalsRowCount ref="A1:D6">
@@ -155,7 +156,7 @@ pub(crate) fn load_table<R: Read + std::io::Seek>(
 
         columns.push(TableColumn {
             id,
-            name: column_name.to_string(),
+            name: decode_xlsx_escapes(column_name),
             totals_row_label: None,
             header_row_dxf_id,
             data_dxf_id,

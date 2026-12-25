@@ -2,10 +2,10 @@ use crate::arithmetic::bcast_idx;
 use crate::cast::{calc_result_to_array_node, chosen_element, NumberOrArray};
 use crate::constants::{LAST_COLUMN, LAST_ROW};
 use crate::expressions::parser::ArrayNode;
-use crate::expressions::types::CellReferenceIndex;
+use crate::expressions::types::{CellReferenceIndex, CellReferenceRC};
 use crate::{
     calc_result::CalcResult, expressions::parser::Node, expressions::token::Error, model::Model,
-    utils::ParsedReference,
+    model::ParsedDefinedName, utils::ParsedReference,
 };
 
 use super::binary_search::{binary_search_on_array, same_kind, LookupVector};
@@ -1090,11 +1090,59 @@ impl<'a> Model<'a> {
                 right: reference,
             },
             Ok(ParsedReference::Range(left, right)) => CalcResult::Range { left, right },
-            Err(message) => CalcResult::Error {
-                error: Error::REF,
-                origin: cell,
-                message,
-            },
+            Err(message) => {
+                if let Some(range) = self.named_reference(&ref_text, cell) {
+                    return range;
+                }
+                CalcResult::Error {
+                    error: Error::REF,
+                    origin: cell,
+                    message,
+                }
+            }
+        }
+    }
+
+    /// The range that `text` stands for, when it is the name of a range, a
+    /// table or a part of a table: `Prices`, `Table1`, `Table1[Amount]`. A
+    /// name with a formula that works out a range is not a reference here.
+    fn named_reference(&mut self, text: &str, cell: CellReferenceIndex) -> Option<CalcResult> {
+        // Not a parenthesis, nor what is an A1 reference when R1C1 is asked for
+        if text.starts_with(|c: char| c == '(' || c.is_whitespace())
+            || ParsedReference::parse_reference_formula(
+                Some(cell.sheet),
+                text,
+                self.locale,
+                |name| self.get_sheet_index_by_name(name),
+            )
+            .is_ok()
+        {
+            return None;
+        }
+        let context = CellReferenceRC {
+            sheet: self.workbook.worksheet(cell.sheet).ok()?.get_name(),
+            row: cell.row,
+            column: cell.column,
+        };
+        let node = self.parser.parse(text, &context);
+        let is_reference =
+            |node: &Node| matches!(node, Node::ReferenceKind { .. } | Node::RangeKind { .. });
+        match &node {
+            Node::DefinedNameKind { name, scope, .. } => {
+                match self.get_parsed_defined_name(name, *scope) {
+                    Ok(Some(ParsedDefinedName::Formula(formula))) if !is_reference(&formula) => {
+                        return None;
+                    }
+                    Ok(Some(_)) => {}
+                    _ => return None,
+                }
+            }
+            node if is_reference(node) => {}
+            _ => return None,
+        }
+        match self.evaluate_node_with_reference(&node, cell) {
+            range @ CalcResult::Range { .. } => Some(range),
+            _ => None,
         }
     }
 

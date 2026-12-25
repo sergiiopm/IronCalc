@@ -717,14 +717,19 @@ impl<'a> Model<'a> {
                     right: right2,
                 },
             ) => {
-                if left1.row == right1.row
-                    && left1.column == right1.column
-                    && left2.row == right2.row
-                    && left2.column == right2.column
-                {
+                // The smallest range with both: A1:B2:C3 is A1:C3
+                if left1.sheet == left2.sheet {
                     return CalcResult::Range {
-                        left: left1,
-                        right: right2,
+                        left: CellReferenceIndex {
+                            sheet: left1.sheet,
+                            row: left1.row.min(left2.row),
+                            column: left1.column.min(left2.column),
+                        },
+                        right: CellReferenceIndex {
+                            sheet: left1.sheet,
+                            row: right1.row.max(right2.row),
+                            column: right1.column.max(right2.column),
+                        },
                     };
                 }
                 CalcResult::Error {
@@ -3298,7 +3303,7 @@ impl<'a> Model<'a> {
     }
 
     // Helper function that returns a defined name given the name and scope
-    fn get_parsed_defined_name(
+    pub(crate) fn get_parsed_defined_name(
         &self,
         name: &str,
         scope: Option<u32>,

@@ -16,78 +16,68 @@ use crate::expressions::token::{TableReference, TableSpecifier};
 use super::Result;
 use super::{Lexer, LexerError};
 
+/// What there is between a pair of brackets inside a structured reference
+enum Item {
+    Specifier(TableSpecifier),
+    Column(String),
+}
+
 impl<'a> Lexer<'a> {
-    fn consume_table_specifier(&mut self) -> Result<Option<TableSpecifier>> {
-        if self.peek_char() == Some('#') {
-            // It's a specifier
-            // TODO(TD): There are better ways of doing this :)
-            let rest_of_formula: String = self.chars[self.position..self.len].iter().collect();
-            let specifier = if rest_of_formula.starts_with("#This Row]") {
-                self.position += "#This Row]".len();
-                TableSpecifier::ThisRow
-            } else if rest_of_formula.starts_with("#All]") {
-                self.position += "#All]".len();
-                TableSpecifier::All
-            } else if rest_of_formula.starts_with("#Data]") {
-                self.position += "#Data]".len();
-                TableSpecifier::Data
-            } else if rest_of_formula.starts_with("#Headers]") {
-                self.position += "#Headers]".len();
-                TableSpecifier::Headers
-            } else if rest_of_formula.starts_with("#Totals]") {
-                self.position += "#Totals]".len();
-                TableSpecifier::Totals
-            } else {
-                return Err(LexerError {
-                    position: self.position,
-                    message: "Invalid structured reference".to_string(),
-                });
-            };
-            Ok(Some(specifier))
-        } else {
-            Ok(None)
+    fn structured_reference_error(&self) -> LexerError {
+        LexerError {
+            position: self.position,
+            message: "Invalid structured reference".to_string(),
         }
     }
 
-    fn consume_column_reference(&mut self) -> Result<String> {
+    /// Consumes `c`, and the white space before it
+    fn expect_after_space(&mut self, c: char) -> Result<()> {
         self.consume_whitespace();
-        let end_char = if self.peek_char() == Some('[') {
-            self.position += 1;
-            ']'
-        } else {
-            ')'
-        };
+        if self.peek_char() != Some(c) {
+            return Err(self.structured_reference_error());
+        }
+        self.position += 1;
+        Ok(())
+    }
 
-        let mut position = self.position;
-        while position < self.len {
-            let next_char = self.chars[position];
-            if next_char != end_char {
-                position += 1;
-                if next_char == '\'' {
-                    if position == self.len {
-                        return Err(LexerError {
-                            position: self.position,
-                            message: "Invalid column name".to_string(),
-                        });
-                    }
-                    // skip next char
-                    position += 1
-                }
-            } else {
+    /// Reads up to the next closing bracket, and consumes it. In the name of
+    /// a column, a single quote says that the next character is part of it.
+    fn consume_table_item(&mut self) -> Result<Item> {
+        let is_specifier = self.peek_char() == Some('#');
+        let mut text = String::new();
+        loop {
+            let Some(mut c) = self.peek_char() else {
+                return Err(self.structured_reference_error());
+            };
+            self.position += 1;
+            if c == ']' {
                 break;
             }
+            if c == '\'' {
+                c = match self.peek_char() {
+                    Some(escaped) => escaped,
+                    None => return Err(self.structured_reference_error()),
+                };
+                self.position += 1;
+            }
+            text.push(c);
         }
-        let chars: String = self.chars[self.position..position].iter().collect();
-        if end_char == ']' {
-            position += 1;
+        if !is_specifier {
+            return Ok(Item::Column(text));
         }
-        self.position = position;
-        Ok(chars
-            .replace("'[", "[")
-            .replace("']", "]")
-            .replace("'#", "#")
-            .replace("'@", "@")
-            .replace("''", "'"))
+        let specifiers = [
+            ("#This Row", TableSpecifier::ThisRow),
+            ("#All", TableSpecifier::All),
+            ("#Data", TableSpecifier::Data),
+            ("#Headers", TableSpecifier::Headers),
+            ("#Totals", TableSpecifier::Totals),
+        ];
+        for (name, specifier) in specifiers {
+            if text.trim_end().eq_ignore_ascii_case(name) {
+                return Ok(Item::Specifier(specifier));
+            }
+        }
+        Err(self.structured_reference_error())
     }
 
     /// Possibilities:
@@ -101,9 +91,7 @@ impl<'a> Lexer<'a> {
     ///  8. MyTable[[#Headers], [#Data], [MyColumn]]
     ///  9. MyTable[[#Data], [#Totals], [MyColumn]]
     ///
-    /// In particular note that names of columns are escaped only when they are in the first argument
-    /// We use '[' and ']'
-    /// When there is only a specifier but not a reference the specifier is not in brackets
+    /// There may be white space around every pair of brackets.
     ///
     /// Invalid:
     /// * MyTable[#Totals, [Jan]:[March]] => MyTable[[#Totals], [Jan]:[March]]
@@ -114,94 +102,70 @@ impl<'a> Lexer<'a> {
     //     MyTable[[#This Row], [Jan]:[Dec]] => MyTable[@[Jan]:[Dec]]
     //   But this is only a UI thing that we will ignore for now.
     pub(crate) fn consume_structured_reference(&mut self, table_name: &str) -> Result<TokenType> {
-        self.expect(TokenType::LeftBracket)?;
-        let peek_char = self.peek_char();
-        if peek_char == Some(']') {
-            // This is just a reference to the full table
-            self.expect(TokenType::RightBracket)?;
-            return Ok(TokenType::Ident(table_name.to_string()));
-        }
-        if peek_char == Some('#') {
-            // Expecting MyTable[#Totals]
-            if let Some(specifier) = self.consume_table_specifier()? {
-                return Ok(TokenType::StructuredReference {
-                    table_name: table_name.to_string(),
-                    specifier: Some(specifier),
-                    table_reference: None,
-                });
-            } else {
-                return Err(LexerError {
-                    position: self.position,
-                    message: "Invalid structured reference".to_string(),
-                });
-            }
-        } else if peek_char != Some('[') {
-            // Expecting MyTable[MyColumn]
-            self.position -= 1;
-            let column_name = self.consume_column_reference()?;
-            return Ok(TokenType::StructuredReference {
-                table_name: table_name.to_string(),
-                specifier: None,
-                table_reference: Some(TableReference::ColumnReference(column_name)),
-            });
-        }
-        self.expect(TokenType::LeftBracket)?;
-        let mut specifier = self.consume_table_specifier()?;
-        if specifier.is_some() {
-            let mut peek_token = self.peek_token();
-            if peek_token == TokenType::Comma {
-                self.advance_token();
-                self.expect(TokenType::LeftBracket)?;
-                // Excel allows only two combinations of items: [#Headers],[#Data] and [#Data],[#Totals]
-                if let Some(second) = self.consume_table_specifier()? {
-                    specifier = match (specifier, second) {
-                        (Some(TableSpecifier::Headers), TableSpecifier::Data) => {
-                            Some(TableSpecifier::HeadersData)
-                        }
-                        (Some(TableSpecifier::Data), TableSpecifier::Totals) => {
-                            Some(TableSpecifier::DataTotals)
-                        }
-                        _ => {
-                            return Err(LexerError {
-                                position: self.position,
-                                message: "Invalid structured reference".to_string(),
-                            });
-                        }
-                    };
-                    peek_token = self.peek_token();
-                    if peek_token == TokenType::Comma {
-                        self.advance_token();
-                        self.expect(TokenType::LeftBracket)?;
+        self.expect_after_space('[')?;
+        let start = self.position;
+        self.consume_whitespace();
+        let mut specifier = None;
+        let mut table_reference = None;
+        match self.peek_char() {
+            // MyTable[]: the same as MyTable[#Data]
+            Some(']') => self.position += 1,
+            Some('[') => loop {
+                self.expect_after_space('[')?;
+                match self.consume_table_item()? {
+                    Item::Specifier(item) => {
+                        // Excel allows only two combinations of items: [#Headers],[#Data] and [#Data],[#Totals], in any order
+                        specifier = Some(match (specifier, item) {
+                            (None, item) => item,
+                            (Some(TableSpecifier::Headers), TableSpecifier::Data)
+                            | (Some(TableSpecifier::Data), TableSpecifier::Headers) => {
+                                TableSpecifier::HeadersData
+                            }
+                            (Some(TableSpecifier::Data), TableSpecifier::Totals)
+                            | (Some(TableSpecifier::Totals), TableSpecifier::Data) => {
+                                TableSpecifier::DataTotals
+                            }
+                            _ => return Err(self.structured_reference_error()),
+                        });
+                    }
+                    Item::Column(left) => {
+                        // [Column Name] or [Column Name]:[Column Name]
+                        self.consume_whitespace();
+                        table_reference = Some(if self.peek_char() == Some(':') {
+                            self.position += 1;
+                            self.expect_after_space('[')?;
+                            let Item::Column(right) = self.consume_table_item()? else {
+                                return Err(self.structured_reference_error());
+                            };
+                            TableReference::RangeReference((left, right))
+                        } else {
+                            TableReference::ColumnReference(left)
+                        });
                     }
                 }
+                self.consume_whitespace();
+                if table_reference.is_some() || self.peek_char() == Some(']') {
+                    self.expect_after_space(']')?;
+                    break;
+                }
+                if self.next_token() != TokenType::Comma {
+                    return Err(self.structured_reference_error());
+                }
+            },
+            // MyTable[#Totals]
+            Some('#') => {
+                if let Item::Specifier(item) = self.consume_table_item()? {
+                    specifier = Some(item);
+                }
             }
-            if peek_token == TokenType::RightBracket {
-                self.advance_token();
-                return Ok(TokenType::StructuredReference {
-                    table_name: table_name.to_string(),
-                    specifier,
-                    table_reference: None,
-                });
+            // MyTable[MyColumn]
+            _ => {
+                self.position = start;
+                if let Item::Column(name) = self.consume_table_item()? {
+                    table_reference = Some(TableReference::ColumnReference(name));
+                }
             }
         }
-
-        // Now it's either:
-        // [Column Name]
-        // [Column Name]:[Column Name]
-        self.position -= 1;
-        let column_reference = self.consume_column_reference()?;
-        let table_reference = if self.peek_char() == Some(':') {
-            self.position += 1;
-            let column_reference_right = self.consume_column_reference()?;
-            self.expect(TokenType::RightBracket)?;
-            Some(TableReference::RangeReference((
-                column_reference,
-                column_reference_right,
-            )))
-        } else {
-            self.expect(TokenType::RightBracket)?;
-            Some(TableReference::ColumnReference(column_reference))
-        };
         Ok(TokenType::StructuredReference {
             table_name: table_name.to_string(),
             specifier,
