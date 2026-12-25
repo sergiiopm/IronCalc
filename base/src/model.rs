@@ -437,7 +437,10 @@ impl<'a> Model<'a> {
             Node::FunctionKind {
                 kind: Function::Index,
                 args,
-            } => self.index_reference(args, cell),
+            } => match self.evaluate_element_wise(&Function::Index, args, cell) {
+                Some(result) => result,
+                None => self.index_reference(args, cell),
+            },
             // A defined name that stands for a reference is that reference,
             // to a single cell as well
             Node::DefinedNameKind { name, scope, .. } => {

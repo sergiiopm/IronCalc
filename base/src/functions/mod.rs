@@ -11,6 +11,7 @@ pub(crate) mod binary_search;
 pub(crate) mod collation;
 mod database;
 pub(crate) mod date_and_time;
+mod element_wise;
 mod engineering;
 mod financial;
 mod information;
@@ -2318,6 +2319,20 @@ impl Function {
 
 impl<'a> Model<'a> {
     pub(crate) fn evaluate_function(
+        &mut self,
+        kind: &Function,
+        args: &[Node],
+        cell: CellReferenceIndex,
+    ) -> CalcResult {
+        match self.evaluate_element_wise(kind, args, cell) {
+            Some(result) => result,
+            None => self.call_function(kind, args, cell),
+        }
+    }
+
+    /// Calls a function whose arguments are not arrays where it expects a
+    /// single value. All the others go through [`Model::evaluate_function`].
+    pub(crate) fn call_function(
         &mut self,
         kind: &Function,
         args: &[Node],

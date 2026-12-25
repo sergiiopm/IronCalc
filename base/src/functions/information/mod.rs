@@ -342,7 +342,12 @@ impl<'a> Model<'a> {
         if arg_count != 1 {
             return CalcResult::new_args_number_error(cell);
         }
-        let value = match self.evaluate_node_in_context(&args[0], cell) {
+        let result = match self.evaluate_node_in_context(&args[0], cell) {
+            // Only the first cell of a range counts
+            CalcResult::Range { left, .. } => self.evaluate_cell(left),
+            result => result,
+        };
+        let value = match result {
             CalcResult::Number(n) => n,
             CalcResult::String(_) => 0.0,
             CalcResult::Boolean(f) => {

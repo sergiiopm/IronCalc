@@ -1322,8 +1322,11 @@ impl<'a> Model<'a> {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
         }
-        // FIXME: Implicit intersection
-        let result = self.evaluate_node_in_context(&args[0], cell);
+        let result = match self.evaluate_node_in_context(&args[0], cell) {
+            // Only the first cell of a range counts
+            CalcResult::Range { left, .. } => self.evaluate_cell(left),
+            result => result,
+        };
         match result {
             CalcResult::String(_) => result,
             error @ CalcResult::Error { .. } => error,

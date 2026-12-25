@@ -535,21 +535,6 @@ fn static_analysis_row_column(args: &[Node], is_row: bool) -> StaticResult {
     }
 }
 
-/// SUMIF spills according to the shape of its criteria argument (`args[1]`); the
-/// criteria_range and sum_range arguments are consumed, not broadcast. A scalar
-/// criterion yields a scalar; a range/array criterion yields an array of the
-/// same dimensions.
-fn sumif_static_result(args: &[Node]) -> StaticResult {
-    match args.get(1) {
-        Some(criteria) => match run_static_analysis_on_node(criteria) {
-            StaticResult::Array(a, b) | StaticResult::Range(a, b) => StaticResult::Array(a, b),
-            StaticResult::Scalar => StaticResult::Scalar,
-            StaticResult::Unknown => StaticResult::Unknown,
-        },
-        None => StaticResult::Scalar,
-    }
-}
-
 fn static_analysis_offset(args: &[Node]) -> StaticResult {
     // If first argument is a single cell reference and there are no4th and 5th argument,
     // or they are 1, then it is a scalar
@@ -1278,7 +1263,8 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
         Function::Regexextract => args_signature_scalars(arg_count, 2, 1),
         Function::Regexreplace => args_signature_scalars(arg_count, 3, 0),
         Function::Regextest => args_signature_scalars(arg_count, 2, 0),
-        Function::T => args_signature_scalars(arg_count, 1, 0),
+        // N and T take the first cell of a range, they do not intersect it
+        Function::T => args_signature_one_vector(arg_count),
         Function::Text => args_signature_scalars(arg_count, 2, 0),
         Function::Textafter => args_signature_textafter(arg_count),
         Function::Textbefore => args_signature_textafter(arg_count),
@@ -1521,7 +1507,7 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
                 vec![Signature::Error; arg_count]
             }
         }
-        Function::N => args_signature_scalars(arg_count, 1, 0),
+        Function::N => args_signature_one_vector(arg_count),
         Function::Sheets => args_signature_scalars(arg_count, 0, 1),
         Function::Cell => args_signature_scalars(arg_count, 1, 1),
         Function::Info => args_signature_scalars(arg_count, 1, 1),
@@ -1804,8 +1790,391 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
     }
 }
 
+/// The arguments of a function that take a single value, for the functions that
+/// do not work with arrays on their own: they are called once for each element
+/// of an array (see `functions/element_wise.rs`). Bit 0 is the first argument.
+pub(crate) fn single_value_arguments(kind: &Function, args: &[Node]) -> u64 {
+    // The arguments of these repeat for as long as the function wants
+    const ALL: u64 = u64::MAX;
+    const EVEN_BUT_FIRST: u64 = 0x5555_5555_5555_5554;
+    const ODD: u64 = 0xAAAA_AAAA_AAAA_AAAA;
+    match kind {
+        // Logical
+        Function::Ifs | Function::Switch => ALL,
+        // Mathematical
+        Function::Arabic
+        | Function::Atan2
+        | Function::Base
+        | Function::Ceiling
+        | Function::CeilingMath
+        | Function::CeilingPrecise
+        | Function::Combin
+        | Function::Combina
+        | Function::Decimal
+        | Function::EcmaCeiling
+        | Function::Floor
+        | Function::FloorMath
+        | Function::FloorPrecise
+        | Function::Iseven
+        | Function::IsoCeiling
+        | Function::Isodd
+        | Function::Log
+        | Function::Mod
+        | Function::Mround
+        | Function::Permut
+        | Function::Permutationa
+        | Function::Quotient
+        | Function::Roman
+        | Function::Round
+        | Function::Rounddown
+        | Function::Roundup
+        | Function::Trunc => ALL,
+        Function::Seriessum => 0b0111,
+        Function::Subtotal => 0b0001,
+        // The last argument is a number only in the functions that need it
+        Function::Aggregate => match args.first() {
+            Some(Node::NumberKind(f)) if *f >= 14.0 => 0b1011,
+            _ => 0b0011,
+        },
+        // Engineering
+        Function::Besseli
+        | Function::Besselj
+        | Function::Besselk
+        | Function::Bessely
+        | Function::Bin2dec
+        | Function::Bin2hex
+        | Function::Bin2oct
+        | Function::Bitand
+        | Function::Bitlshift
+        | Function::Bitor
+        | Function::Bitrshift
+        | Function::Bitxor
+        | Function::Complex
+        | Function::Convert
+        | Function::Dec2Bin
+        | Function::Dec2hex
+        | Function::Dec2oct
+        | Function::Delta
+        | Function::Erf
+        | Function::ErfPrecise
+        | Function::Erfc
+        | Function::ErfcPrecise
+        | Function::Gestep
+        | Function::Hex2bin
+        | Function::Hex2dec
+        | Function::Hex2oct
+        | Function::Imabs
+        | Function::Imaginary
+        | Function::Imargument
+        | Function::Imconjugate
+        | Function::Imcos
+        | Function::Imcosh
+        | Function::Imcot
+        | Function::Imcsc
+        | Function::Imcsch
+        | Function::Imdiv
+        | Function::Imexp
+        | Function::Imln
+        | Function::Imlog10
+        | Function::Imlog2
+        | Function::Impower
+        | Function::Improduct
+        | Function::Imreal
+        | Function::Imsec
+        | Function::Imsech
+        | Function::Imsin
+        | Function::Imsinh
+        | Function::Imsqrt
+        | Function::Imsub
+        | Function::Imsum
+        | Function::Imtan
+        | Function::Oct2bin
+        | Function::Oct2dec
+        | Function::Oct2hex => ALL,
+        // Databases
+        Function::Daverage
+        | Function::Dcount
+        | Function::Dcounta
+        | Function::Dget
+        | Function::Dmax
+        | Function::Dmin
+        | Function::Dproduct
+        | Function::Dstdev
+        | Function::Dstdevp
+        | Function::Dsum
+        | Function::Dvar
+        | Function::Dvarp => 0b0010,
+        // Information
+        Function::ErrorType | Function::N | Function::T => ALL,
+        // Text
+        Function::Concatenate
+        | Function::Dollar
+        | Function::Fixed
+        | Function::Value
+        | Function::Numbervalue
+        | Function::Valuetotext
+        | Function::Asc
+        | Function::Regexreplace
+        | Function::Regextest
+        | Function::Text
+        | Function::Textafter
+        | Function::Textbefore
+        | Function::Findb
+        | Function::Leftb
+        | Function::Lenb
+        | Function::Midb
+        | Function::Replaceb
+        | Function::Rightb
+        | Function::Searchb => ALL,
+        // Dates
+        Function::Datedif
+        | Function::Datevalue
+        | Function::Days
+        | Function::Days360
+        | Function::Edate
+        | Function::Eomonth
+        | Function::Hour
+        | Function::Minute
+        | Function::Second
+        | Function::Time
+        | Function::Timevalue
+        | Function::Weekday
+        | Function::Weeknum
+        | Function::Yearfrac => ALL,
+        Function::Networkdays
+        | Function::NetworkdaysIntl
+        | Function::Workday
+        | Function::WorkdayIntl => 0b0011,
+        // Lookup
+        Function::Address | Function::Hyperlink => ALL,
+        Function::Hlookup | Function::Vlookup => 0b1101,
+        Function::Index => 0b1110,
+        Function::Lookup => 0b0001,
+        Function::Xlookup => 0b11_0001,
+        Function::Xmatch => 0b1101,
+        Function::Match => 0b0101,
+        // Criteria
+        Function::Averageif | Function::Countif | Function::Sumif => 0b0010,
+        Function::Countifs => ODD,
+        Function::Averageifs | Function::Maxifs | Function::Minifs | Function::Sumifs => {
+            EVEN_BUT_FIRST
+        }
+        // Statistical functions of some data and a number
+        Function::Large
+        | Function::Small
+        | Function::PercentileCompat
+        | Function::PercentileExc
+        | Function::PercentileInc
+        | Function::QuartileCompat
+        | Function::QuartileExc
+        | Function::QuartileInc
+        | Function::Trimmean => 0b0010,
+        Function::PercentrankCompat
+        | Function::PercentrankExc
+        | Function::PercentrankInc
+        | Function::ZTest
+        | Function::ZTestCompat => 0b0110,
+        Function::RankAvg | Function::RankCompat | Function::RankEq => 0b0101,
+        Function::Forecast | Function::ForecastLinear => 0b0001,
+        Function::Prob | Function::TTest | Function::TTestCompat => 0b1100,
+        // Distributions
+        Function::BetaDist
+        | Function::BetaDistCompat
+        | Function::BetaInv
+        | Function::BetaInvCompat
+        | Function::BinomDist
+        | Function::BinomDistCompat
+        | Function::BinomDistRange
+        | Function::BinomInv
+        | Function::ChiDistCompat
+        | Function::ChiInvCompat
+        | Function::ChisqDist
+        | Function::ChisqDistRT
+        | Function::ChisqInv
+        | Function::ChisqInvRT
+        | Function::ConfidenceCompat
+        | Function::ConfidenceNorm
+        | Function::ConfidenceT
+        | Function::CritbinomCompat
+        | Function::ExponDist
+        | Function::ExponDistCompat
+        | Function::FDist
+        | Function::FDistCompat
+        | Function::FDistRT
+        | Function::FInv
+        | Function::FInvCompat
+        | Function::FInvRT
+        | Function::Fisher
+        | Function::FisherInv
+        | Function::Gamma
+        | Function::GammaDist
+        | Function::GammaDistCompat
+        | Function::GammaInv
+        | Function::GammaInvCompat
+        | Function::GammaLn
+        | Function::GammaLnPrecise
+        | Function::Gauss
+        | Function::HypGeomDist
+        | Function::HypGeomDistCompat
+        | Function::LogNormDist
+        | Function::LogNormDistCompat
+        | Function::LogNormInv
+        | Function::LoginvCompat
+        | Function::NegbinomDist
+        | Function::NegbinomDistCompat
+        | Function::NormDist
+        | Function::NormDistCompat
+        | Function::NormInv
+        | Function::NormInvCompat
+        | Function::NormSDistCompat
+        | Function::NormSInv
+        | Function::NormSInvCompat
+        | Function::NormSdist
+        | Function::Phi
+        | Function::PoissonCompat
+        | Function::PoissonDist
+        | Function::Standardize
+        | Function::TDist
+        | Function::TDist2T
+        | Function::TDistCompat
+        | Function::TDistRT
+        | Function::TInv
+        | Function::TInv2T
+        | Function::TInvCompat
+        | Function::WeibullCompat
+        | Function::WeibullDist => ALL,
+        // Financial
+        Function::Accrint
+        | Function::Accrintm
+        | Function::Amordegrc
+        | Function::Amorlinc
+        | Function::Coupdaybs
+        | Function::Coupdays
+        | Function::Coupdaysnc
+        | Function::Coupncd
+        | Function::Coupnum
+        | Function::Couppcd
+        | Function::Cumipmt
+        | Function::Cumprinc
+        | Function::Db
+        | Function::Ddb
+        | Function::Disc
+        | Function::Dollarde
+        | Function::Dollarfr
+        | Function::Duration
+        | Function::Effect
+        | Function::Fv
+        | Function::Intrate
+        | Function::Ipmt
+        | Function::Ispmt
+        | Function::Mduration
+        | Function::Nominal
+        | Function::Nper
+        | Function::Oddfprice
+        | Function::Oddfyield
+        | Function::Oddlprice
+        | Function::Oddlyield
+        | Function::Pduration
+        | Function::Pmt
+        | Function::Ppmt
+        | Function::Price
+        | Function::Pricedisc
+        | Function::Pricemat
+        | Function::Pv
+        | Function::Rate
+        | Function::Received
+        | Function::Rri
+        | Function::Sln
+        | Function::Syd
+        | Function::Tbilleq
+        | Function::Tbillprice
+        | Function::Tbillyield
+        | Function::Vdb
+        | Function::Yield
+        | Function::Yielddisc
+        | Function::Yieldmat => ALL,
+        Function::Fvschedule | Function::Npv | Function::Xnpv => 0b0001,
+        Function::Irr => 0b0010,
+        Function::Mirr => 0b0110,
+        Function::Xirr => 0b0100,
+        // Functions that give a reference
+        Function::Indirect => ALL,
+        Function::Offset => 0b11110,
+        _ => 0,
+    }
+}
+
+/// The arguments where a function can use an array of references, those that
+/// OFFSET and the like give when one of their arguments is an array.
+pub(crate) fn reference_arguments(kind: &Function) -> u64 {
+    match kind {
+        Function::N | Function::T | Function::Countblank => 0b0001,
+        Function::Subtotal => !1,
+        Function::Averageif | Function::Countif | Function::Sumif => 0b0101,
+        Function::Countifs => 0x5555_5555_5555_5555,
+        Function::Averageifs | Function::Maxifs | Function::Minifs | Function::Sumifs => {
+            0xAAAA_AAAA_AAAA_AAAB
+        }
+        _ => 0,
+    }
+}
+
+/// Functions that give the value of the first cell of a range
+pub(crate) fn takes_first_cell(kind: &Function) -> bool {
+    matches!(kind, Function::N | Function::T)
+}
+
+/// Functions that give a reference
+pub(crate) fn gives_reference(kind: &Function) -> bool {
+    matches!(
+        kind,
+        Function::Index | Function::Indirect | Function::Offset
+    )
+}
+
+/// The shape of the result of a function that is called once for each element
+/// of its arguments. It is a scalar if none of them is an array.
+fn static_analysis_element_wise(kind: &Function, args: &[Node]) -> StaticResult {
+    let single = single_value_arguments(kind, args);
+    let references = reference_arguments(kind);
+    let (mut rows, mut columns) = (0, 0);
+    for (index, arg) in args.iter().enumerate() {
+        let bit = 1u64.checked_shl(index as u32).unwrap_or(0);
+        let shape = match arg {
+            Node::FunctionKind { kind, args } if references & bit != 0 && gives_reference(kind) => {
+                match static_analysis_element_wise(kind, args) {
+                    StaticResult::Scalar if single & bit != 0 => run_static_analysis_on_node(arg),
+                    shape => shape,
+                }
+            }
+            _ if single & bit != 0 => run_static_analysis_on_node(arg),
+            _ => StaticResult::Scalar,
+        };
+        match shape {
+            StaticResult::Scalar => {}
+            StaticResult::Range(_, _) if takes_first_cell(kind) => {}
+            StaticResult::Array(a, b) | StaticResult::Range(a, b) => {
+                rows = rows.max(a);
+                columns = columns.max(b);
+            }
+            StaticResult::Unknown => return StaticResult::Unknown,
+        }
+    }
+    if rows == 0 && columns == 0 {
+        StaticResult::Scalar
+    } else {
+        StaticResult::Array(rows, columns)
+    }
+}
+
 // Returns the type of the result (Scalar, Array or Range) depending on the arguments
 fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
+    match static_analysis_element_wise(kind, args) {
+        StaticResult::Scalar => {}
+        // An array of references is not a value: it is for other functions
+        _ if matches!(kind, Function::Indirect | Function::Offset) => {}
+        other => return other,
+    }
     match kind {
         Function::And => StaticResult::Scalar,
         Function::False => StaticResult::Scalar,
@@ -1855,7 +2224,7 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Sqrt => scalar_arguments(args),
         Function::Sqrtpi => StaticResult::Scalar,
         Function::Sum => StaticResult::Scalar,
-        Function::Sumif => sumif_static_result(args),
+        Function::Sumif => StaticResult::Scalar,
         Function::Sumifs => not_implemented(args),
         Function::Tan => scalar_arguments(args),
         Function::Tanh => scalar_arguments(args),
@@ -2171,7 +2540,7 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Seriessum => StaticResult::Scalar,
         Function::Sumproduct => StaticResult::Scalar,
         Function::Percentof => StaticResult::Scalar,
-        Function::N => scalar_arguments(args),
+        Function::N => StaticResult::Scalar,
         Function::Sheets => scalar_arguments(args),
         Function::Cell => StaticResult::Unknown,
         Function::Info => StaticResult::Unknown,
