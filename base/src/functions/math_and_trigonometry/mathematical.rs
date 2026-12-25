@@ -4,7 +4,7 @@ use crate::constants::EXCEL_PRECISION;
 use crate::expressions::parser::ArrayNode;
 use crate::expressions::types::CellReferenceIndex;
 use crate::functions::math_and_trigonometry::factorial::{binomial, double_factorial, factorial};
-use crate::number_format::{to_excel_precision, to_precision};
+use crate::number_format::{to_excel_precision, to_precision, ExcelSum};
 use crate::single_number_fn;
 use crate::{
     calc_result::CalcResult, expressions::parser::Node, expressions::token::Error, model::Model,
@@ -278,14 +278,14 @@ impl<'a> Model<'a> {
         }
     }
 
-    /// The sum of the numbers in a range. Text and booleans are not counted.
+    /// Adds the numbers in a range to `sum`. Text and booleans are not counted.
     fn sum_of_range(
         &mut self,
+        sum: &mut ExcelSum,
         left: CellReferenceIndex,
         right: CellReferenceIndex,
         cell: CellReferenceIndex,
-    ) -> Result<f64, CalcResult> {
-        let mut result = 0.0;
+    ) -> Result<(), CalcResult> {
         if left.sheet != right.sheet {
             return Err(CalcResult::new_error(
                 Error::VALUE,
@@ -315,7 +315,7 @@ impl<'a> Model<'a> {
                     column,
                 }) {
                     CalcResult::Number(value) => {
-                        result += value;
+                        sum.add(value);
                     }
                     error @ CalcResult::Error { .. } => return Err(error),
                     _ => {
@@ -324,7 +324,7 @@ impl<'a> Model<'a> {
                 }
             }
         }
-        Ok(result)
+        Ok(())
     }
 
     /// SUM(number1, [number2], ...)
@@ -344,21 +344,22 @@ impl<'a> Model<'a> {
             return CalcResult::new_args_number_error(cell);
         }
 
-        let mut result = 0.0;
+        let mut sum = ExcelSum::default();
         for arg in args {
             // A reference stays a reference, also to a single cell. SUM takes a
             // union of them too, `SUM((A1:A3,C1:C3))`
             match self.evaluate_reference_or_union(arg, cell) {
-                CalcResult::Range { left, right } => match self.sum_of_range(left, right, cell) {
-                    Ok(value) => result += value,
-                    Err(error) => return error,
-                },
+                CalcResult::Range { left, right } => {
+                    if let Err(error) = self.sum_of_range(&mut sum, left, right, cell) {
+                        return error;
+                    }
+                }
                 // each area is added, a cell that is in two of them twice
                 CalcResult::Union(areas) => {
                     for area in areas {
-                        match self.sum_of_range(area.left, area.right, cell) {
-                            Ok(value) => result += value,
-                            Err(error) => return error,
+                        if let Err(error) = self.sum_of_range(&mut sum, area.left, area.right, cell)
+                        {
+                            return error;
                         }
                     }
                 }
@@ -367,7 +368,7 @@ impl<'a> Model<'a> {
                         for value in row {
                             match value {
                                 ArrayNode::Number(value) => {
-                                    result += value;
+                                    sum.add(value);
                                 }
                                 ArrayNode::Error(error) => {
                                     return CalcResult::Error {
@@ -387,13 +388,13 @@ impl<'a> Model<'a> {
                 calc_result => {
                     let cast_result = self.cast_to_number(calc_result, cell);
                     match cast_result {
-                        Ok(f) => result += f,
+                        Ok(f) => sum.add(f),
                         Err(s) => return s,
                     }
                 }
             };
         }
-        CalcResult::Number(result)
+        CalcResult::Number(sum.total())
     }
 
     pub(crate) fn fn_sumsq(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
@@ -553,7 +554,19 @@ impl<'a> Model<'a> {
                 message: "Divide by 0".to_string(),
             };
         }
-        let result = value - divisor * (value / divisor).floor();
+        // The limit of Excel
+        if (value / divisor).abs() >= 1_125_900_000_000.0 {
+            return CalcResult::new_error(Error::NUM, cell, "Number too large".to_string());
+        }
+        // The remainder is exact, `value - divisor * (value / divisor).floor()`
+        // is not: 0.1 is slightly more than a tenth and MOD(1,0.1) is almost 0.1
+        let mut result = value % divisor;
+        if result != 0.0 && (result < 0.0) != (divisor < 0.0) {
+            result += divisor;
+            if result == divisor {
+                result = 0.0;
+            }
+        }
         CalcResult::Number(result)
     }
 
@@ -1000,7 +1013,16 @@ impl<'a> Model<'a> {
     single_number_fn!(fn_even, |f| Ok(f64::signum(f)
         * f64::ceil(f64::abs(f) / 2.0)
         * 2.0));
-    single_number_fn!(fn_int, |f| Ok(f64::floor(f)));
+    single_number_fn!(fn_int, |f: f64| {
+        // With 15 digits, as Excel does: `INT(4.35*100)` is 435 although the
+        // product is 434.99999999999994
+        let next = f.ceil();
+        if next - f > 1e-14 * f.abs() {
+            Ok(f.floor())
+        } else {
+            Ok(to_excel_precision(f, EXCEL_PRECISION).floor())
+        }
+    });
 
     pub(crate) fn fn_pi(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if !args.is_empty() {

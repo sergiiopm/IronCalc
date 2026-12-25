@@ -22,6 +22,7 @@ mod test_ecma_ceiling;
 mod test_element_wise;
 mod test_error_propagation;
 mod test_fact_factdouble;
+mod test_floating_point_noise;
 mod test_fn_accrint;
 mod test_fn_accrintm;
 mod test_fn_aggregate;

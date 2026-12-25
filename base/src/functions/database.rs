@@ -6,7 +6,7 @@ use crate::{
 };
 
 use super::statistical::running_stats::RunningStats;
-use super::util::{compare_values, from_wildcard_to_regex, result_matches_regex};
+use super::util::{compare_operands, from_wildcard_to_regex, result_matches_regex};
 
 impl<'a> Model<'a> {
     // =DAVERAGE(database, field, criteria)
@@ -730,7 +730,7 @@ impl<'a> Model<'a> {
     /// Supports prefixes: <>, >=, <=, >, <, = ; wildcards * and ? for string equals.
     fn criteria_cell_matches(&self, db_val: &CalcResult, crit_cell: &CalcResult) -> bool {
         // Convert the criteria cell to a string for operator parsing if possible,
-        // otherwise fall back to equality via compare_values.
+        // otherwise fall back to equality via compare_operands.
 
         let mut criteria = match crit_cell {
             CalcResult::String(s) => s.trim().to_string(),
@@ -786,13 +786,13 @@ impl<'a> Model<'a> {
                         false
                     }
                 } else {
-                    // string comparison (case-insensitive) using compare_values semantics
+                    // string comparison (case-insensitive) using compare_operands semantics
                     let rhs = CalcResult::String(criteria.to_lowercase());
                     let lhs = match db_val {
                         CalcResult::String(s) => CalcResult::String(s.to_lowercase()),
                         x => x.clone(),
                     };
-                    let c = compare_values(&lhs, &rhs);
+                    let c = compare_operands(&lhs, &rhs);
                     match op {
                         ">" => c > 0,
                         ">=" => c >= 0,
@@ -804,7 +804,7 @@ impl<'a> Model<'a> {
             }
             "<>" => {
                 // not equal (with wildcard semantics for strings)
-                // If rhs has wildcards and db_val is string, do regex; else use compare_values != 0
+                // If rhs has wildcards and db_val is string, do regex; else use compare_operands != 0
                 if let CalcResult::String(s) = db_val {
                     if criteria.contains('*') || criteria.contains('?') {
                         if let Ok(re) = from_wildcard_to_regex(&criteria.to_lowercase(), true) {
@@ -824,7 +824,7 @@ impl<'a> Model<'a> {
                     CalcResult::String(s) => CalcResult::String(s.to_lowercase()),
                     x => x.clone(),
                 };
-                compare_values(&lhs, &rhs) != 0
+                compare_operands(&lhs, &rhs) != 0
             }
             _ => {
                 // equality. For strings, support wildcards (*, ?)
@@ -833,7 +833,7 @@ impl<'a> Model<'a> {
                     if let CalcResult::Number(m) = db_val {
                         (*m - n).abs() <= f64::EPSILON
                     } else {
-                        compare_values(db_val, &CalcResult::Number(n)) == 0
+                        compare_operands(db_val, &CalcResult::Number(n)) == 0
                     }
                 } else {
                     // textual/boolean equals (case-insensitive), wildcard-enabled for strings
@@ -849,8 +849,8 @@ impl<'a> Model<'a> {
                         // This is weird but we only need to check if "starts with" for equality
                         return s.to_lowercase().starts_with(&criteria.to_lowercase());
                     }
-                    // Fallback: compare_values equality
-                    compare_values(db_val, &CalcResult::String(criteria.to_lowercase())) == 0
+                    // Fallback: compare_operands equality
+                    compare_operands(db_val, &CalcResult::String(criteria.to_lowercase())) == 0
                 }
             }
         }

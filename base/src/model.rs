@@ -9,6 +9,7 @@ use crate::arithmetic::power;
 use crate::expressions::parser::static_analysis::{
     is_dynamic_formula, run_static_analysis_on_node,
 };
+use crate::number_format::sum_without_noise;
 use crate::{
     calc_result::{CalcResult, Range},
     cell::CellValue,
@@ -953,7 +954,7 @@ impl<'a> Model<'a> {
             row: 1,
             column: 1,
         };
-        match self.evaluate_node_in_context(&node, context_index) {
+        match self.evaluate_formula_node(&node, context_index) {
             CalcResult::Number(n) => Some(n),
             _ => None,
         }
@@ -972,6 +973,24 @@ impl<'a> Model<'a> {
         match self.evaluate_node_or_union(node, cell) {
             CalcResult::Union(_) => not_a_value(cell),
             result => result,
+        }
+    }
+
+    /// Evaluates a whole formula. When its last operation is an addition or a
+    /// subtraction the result is 0 if it can only be a rounding error.
+    pub(crate) fn evaluate_formula_node(
+        &mut self,
+        node: &Node,
+        cell: CellReferenceIndex,
+    ) -> CalcResult {
+        match node {
+            Node::OpSumKind { kind, left, right } => match kind {
+                OpSum::Add => self
+                    .handle_arithmetic(left, right, cell, &|f1, f2| Ok(sum_without_noise(f1, f2))),
+                OpSum::Minus => self
+                    .handle_arithmetic(left, right, cell, &|f1, f2| Ok(sum_without_noise(f1, -f2))),
+            },
+            _ => self.evaluate_node_in_context(node, cell),
         }
     }
 

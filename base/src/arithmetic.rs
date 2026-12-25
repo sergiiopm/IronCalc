@@ -7,7 +7,7 @@ use crate::{
         token::{Error, OpCompare},
         types::CellReferenceIndex,
     },
-    functions::util::compare_values,
+    functions::util::compare_operands,
     model::Model,
 };
 
@@ -354,7 +354,7 @@ impl<'a> Model<'a> {
         };
 
         let apply = |lv: &CalcResult, rv: &CalcResult| -> bool {
-            let cmp = compare_values(lv, rv);
+            let cmp = compare_operands(lv, rv);
             match kind {
                 OpCompare::Equal => cmp == 0,
                 OpCompare::LessThan => cmp == -1,

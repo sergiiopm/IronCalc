@@ -1,3 +1,5 @@
+use std::cmp::Ordering;
+
 use crate::types::DateSystem;
 use crate::{
     formatter::{self, format::Formatted},
@@ -224,6 +226,60 @@ pub fn to_excel_precision(value: f64, precision: usize) -> f64 {
 
     let s = format!("{:.*e}", precision.saturating_sub(1), value);
     s.parse::<f64>().unwrap_or(value)
+}
+
+/// Compares two numbers as the operators `=`, `<`, … do in Excel: with 15
+/// significant digits, so `0.1+0.2=0.3`. Lookups do not round:
+/// `MATCH(0.1+0.2,{0.3},0)` is `#N/A`.
+pub(crate) fn compare_with_excel_precision(left: f64, right: f64) -> Ordering {
+    let compare = |left: f64, right: f64| left.partial_cmp(&right).unwrap_or(Ordering::Equal);
+    // Two numbers that are farther apart than that are different whatever the
+    // rounding, and rounding takes far longer than comparing
+    let is_far = (left - right).abs() > 1.1e-14 * left.abs().max(right.abs());
+    if left == right || is_far {
+        return compare(left, right);
+    }
+    compare(to_excel_precision(left, 15), to_excel_precision(right, 15))
+}
+
+/// The result of an addition as Excel gives it: 0 if it is so small in
+/// comparison with what was added that it can only be a rounding error.
+/// `=1.1-1-0.1` is 0 and not 8.3E-17.
+///
+/// Excel does it only in the last operation of a formula, `=(1.1-1-0.1)*1` is
+/// 8.3E-17, and in the last addition of SUM and AVERAGE.
+pub(crate) fn sum_without_noise(left: f64, right: f64) -> f64 {
+    const EXPONENT_MASK: u64 = 0x7FF0_0000_0000_0000;
+    let sum = left + right;
+    if sum == 0.0 || !sum.is_finite() {
+        return sum;
+    }
+    // The power of two that is not larger than the largest of the two numbers
+    let magnitude = left.abs().max(right.abs());
+    let power = f64::from_bits(magnitude.to_bits() & EXPONENT_MASK);
+    if sum.abs() < power * (8.0 * f64::EPSILON) {
+        return 0.0;
+    }
+    sum
+}
+
+/// Adds numbers like SUM, see [`sum_without_noise`].
+#[derive(Default)]
+pub(crate) struct ExcelSum {
+    before_last: f64,
+    last: f64,
+}
+
+impl ExcelSum {
+    #[inline]
+    pub(crate) fn add(&mut self, value: f64) {
+        self.before_last += self.last;
+        self.last = value;
+    }
+
+    pub(crate) fn total(&self) -> f64 {
+        sum_without_noise(self.before_last, self.last)
+    }
 }
 
 pub fn to_precision_str(value: f64, precision: usize) -> String {

@@ -1,7 +1,7 @@
 use crate::{
     calc_result::CalcResult,
     expressions::{parser::Node, token::Error, types::CellReferenceIndex},
-    functions::util::compare_values,
+    functions::util::compare_operands,
     model::Model,
 };
 
@@ -26,7 +26,7 @@ impl<'a> Model<'a> {
             if case.is_error() {
                 return case;
             }
-            if compare_values(&expr, &case) == 0 {
+            if compare_operands(&expr, &case) == 0 {
                 return self.evaluate_node_in_context(&args[2 * case_index + 2], cell);
             }
         }

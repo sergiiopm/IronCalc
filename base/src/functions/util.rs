@@ -9,7 +9,7 @@ use crate::{
     cast::text_to_number,
     expressions::token::{get_error_by_english_name, Error},
     locale::Locale,
-    number_format::to_excel_precision,
+    number_format::compare_with_excel_precision,
     types::DateSystem,
 };
 
@@ -31,9 +31,7 @@ fn error_sort_rank(e: &Error) -> u8 {
 ///   * empty cell is not cast into empty string or zero
 pub(crate) fn values_are_equal(left: &CalcResult, right: &CalcResult) -> bool {
     match (left, right) {
-        (CalcResult::Number(value1), CalcResult::Number(value2)) => {
-            (value2 - value1).abs() < f64::EPSILON
-        }
+        (CalcResult::Number(value1), CalcResult::Number(value2)) => value1 == value2,
         (CalcResult::String(value1), CalcResult::String(value2)) => {
             let value1 = value1.to_uppercase();
             let value2 = value2.to_uppercase();
@@ -66,13 +64,22 @@ pub(crate) fn compare_values_blanks_last(left: &CalcResult, right: &CalcResult) 
     }
 }
 
+/// The comparison of the operators (`A1=B1`, `A1<B1`), that is also the one of
+/// SWITCH: as [`compare_values`], but numbers are compared with 15 digits.
+pub(crate) fn compare_operands(left: &CalcResult, right: &CalcResult) -> i32 {
+    match (left, right) {
+        (CalcResult::Number(left), CalcResult::Number(right)) => {
+            compare_with_excel_precision(*left, *right) as i32
+        }
+        _ => compare_values(left, right),
+    }
+}
+
 // ..., -2, -1, 0, 1, 2, ..., A-Z, FALSE, TRUE;
 pub(crate) fn compare_values(left: &CalcResult, right: &CalcResult) -> i32 {
     match (left, right) {
         (CalcResult::Number(value1), CalcResult::Number(value2)) => {
-            let value1 = to_excel_precision(*value1, 15);
-            let value2 = to_excel_precision(*value2, 15);
-            if (value2 - value1).abs() < f64::EPSILON {
+            if value1 == value2 {
                 return 0;
             }
             if value1 < value2 {

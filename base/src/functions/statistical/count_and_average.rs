@@ -2,6 +2,7 @@ use std::cmp::Ordering;
 
 use crate::expressions::parser::ArrayNode;
 use crate::expressions::types::CellReferenceIndex;
+use crate::number_format::ExcelSum;
 use crate::{
     calc_result::CalcResult, expressions::parser::Node, expressions::token::Error, model::Model,
 };
@@ -160,10 +161,10 @@ impl<'a> Model<'a> {
             return CalcResult::new_args_number_error(cell);
         }
         let mut count = 0.0;
-        let mut sum = 0.0;
+        let mut sum = ExcelSum::default();
         if let Err(e) = self.for_each_value(args, cell, |f| {
             count += 1.0;
-            sum += f;
+            sum.add(f);
         }) {
             return e;
         }
@@ -175,7 +176,7 @@ impl<'a> Model<'a> {
                 message: "Division by Zero".to_string(),
             };
         }
-        CalcResult::Number(sum / count)
+        CalcResult::Number(sum.total() / count)
     }
 
     pub(crate) fn fn_averagea(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
@@ -183,11 +184,11 @@ impl<'a> Model<'a> {
             return CalcResult::new_args_number_error(cell);
         }
         let mut count = 0.0;
-        let mut sum = 0.0;
+        let mut sum = ExcelSum::default();
         let values = ValuesThatCount::AllInReferencesAndTexts;
         if let Err(e) = self.for_each_value_in(args, cell, values, |f| {
             count += 1.0;
-            sum += f;
+            sum.add(f);
         }) {
             return e;
         }
@@ -198,7 +199,7 @@ impl<'a> Model<'a> {
                 message: "Division by Zero".to_string(),
             };
         }
-        CalcResult::Number(sum / count)
+        CalcResult::Number(sum.total() / count)
     }
 
     pub(crate) fn fn_count(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
