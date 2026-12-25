@@ -8,7 +8,9 @@ use crate::{
         types::CellReferenceIndex,
     },
     formatter::format::parse_formatted_number,
+    locale::Locale,
     model::Model,
+    types::DateSystem,
 };
 
 pub(crate) enum NumberOrArray {
@@ -81,6 +83,25 @@ pub(crate) fn array_node_to_string(node: &ArrayNode) -> Result<String, Error> {
     }
 }
 
+/// The number that a text stands for, if any: "12", " 1,200.5 ", "$5", "50%",
+/// "2024-02-29" or "12:00".
+pub(crate) fn text_to_number(s: &str, locale: &Locale, date_system: DateSystem) -> Option<f64> {
+    if let Some(f) = parse_finite_number(s.trim()) {
+        return Some(f);
+    }
+    let currency = &locale.currency.symbol;
+    let mut currencies = vec!["$", "€"];
+    if !currencies.iter().any(|e| *e == currency) {
+        currencies.push(currency);
+    }
+    // Try to parse as a formatted number (e.g., dates, currencies, percentages)
+    if let Ok((v, _number_format)) = parse_formatted_number(s, &currencies, locale, date_system) {
+        return Some(v);
+    }
+    // Or as a time of the day ("12:00", "3:30 PM")
+    parse_time_of_day(s)
+}
+
 impl<'a> Model<'a> {
     /// The element that what a LAMBDA gives becomes in the array built by
     /// BYROW, BYCOL, MAP, MAKEARRAY or SCAN. A single value is that value,
@@ -106,25 +127,9 @@ impl<'a> Model<'a> {
     }
 
     pub(crate) fn cast_number(&self, s: &str) -> Option<f64> {
-        match parse_finite_number(s.trim()) {
-            Some(f) => Some(f),
-            None => {
-                let currency = &self.locale.currency.symbol;
-                let mut currencies = vec!["$", "€"];
-                if !currencies.iter().any(|e| *e == currency) {
-                    currencies.push(currency);
-                }
-                // Try to parse as a formatted number (e.g., dates, currencies, percentages)
-                if let Ok((v, _number_format)) =
-                    parse_formatted_number(s, &currencies, self.locale, self.date_system())
-                {
-                    return Some(v);
-                }
-                // Or as a time of the day ("12:00", "3:30 PM")
-                parse_time_of_day(s)
-            }
-        }
+        text_to_number(s, self.locale, self.date_system())
     }
+
     pub(crate) fn get_number_or_array(
         &mut self,
         node: &Node,

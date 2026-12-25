@@ -27,6 +27,28 @@ fn array_node_to_calc_result(node: &ArrayNode, cell: CellReferenceIndex) -> Calc
     }
 }
 
+/// All the ranges of COUNTIFS, SUMIFS, and so on must have the same size.
+fn have_same_size(
+    first: &Range,
+    ranges: &[Range],
+    cell: CellReferenceIndex,
+) -> Result<(), CalcResult> {
+    let size = |range: &Range| {
+        (
+            range.right.row - range.left.row,
+            range.right.column - range.left.column,
+        )
+    };
+    if ranges.iter().all(|range| size(range) == size(first)) {
+        return Ok(());
+    }
+    Err(CalcResult::new_error(
+        Error::VALUE,
+        cell,
+        "The ranges have different sizes".to_string(),
+    ))
+}
+
 impl<'a> Model<'a> {
     pub(crate) fn fn_countif(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() == 2 {
@@ -95,11 +117,13 @@ impl<'a> Model<'a> {
             // NB: We cannot do:
             // fn_criteria.push(build_criteria(&criterion));
             // because criterion doesn't live long enough
-            // TODO test ranges are all of the same size
             match self.node_to_range(&args[case_index * 2], cell) {
                 Ok(range) => ranges.push(range),
                 Err(e) => return e,
             }
+        }
+        if let Err(e) = have_same_size(&ranges[0], ranges, cell) {
+            return e;
         }
         for criterion in criteria.iter() {
             fn_criteria.push(build_criteria(criterion, self.locale, self.date_system()));
@@ -232,9 +256,9 @@ impl<'a> Model<'a> {
             // NB: We cannot do:
             // fn_criteria.push(build_criteria(&criterion));
             // because criterion doesn't live long enough
-            // TODO test ranges are of the same size as sum_range
             ranges.push(self.node_to_range(&args[case_index * 2 - 1], cell)?);
         }
+        have_same_size(&sum_range, ranges, cell)?;
         for criterion in criteria.iter() {
             fn_criteria.push(build_criteria(criterion, self.locale, self.date_system()));
         }
