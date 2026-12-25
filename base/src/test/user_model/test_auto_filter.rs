@@ -3,6 +3,7 @@
 use crate::autofilters::types::{AutoFilter, Filter, FilterColumn, FilterCondition, SortCondition};
 use crate::expressions::types::Area;
 use crate::test::util::new_empty_model;
+use crate::types::Table;
 use crate::UserModel;
 
 /// A1:B6 with a header and five rows, and a SUBTOTAL that ignores hidden rows
@@ -587,7 +588,41 @@ fn subtotal_hidden_rows_outside_of_the_autofilter() {
         .set_auto_filter(0, auto_filter(false, Some("20")))
         .unwrap();
     model.set_rows_hidden(0, 8, 8, true).unwrap();
-    assert_eq!(subtotals(&model), ["220", "120", "3"]);
+    // In Excel, while there is a filter all the hidden rows of the sheet are filtered
+    assert_eq!(subtotals(&model), ["120", "120", "3"]);
+    model.delete_auto_filter(0).unwrap();
+    assert_eq!(subtotals(&model), ["250", "150", "5"]);
+}
+
+#[test]
+fn subtotal_next_to_a_filtered_table() {
+    let mut model = subtotals_model();
+    let table = Table {
+        name: "Table1".to_string(),
+        display_name: "Table1".to_string(),
+        sheet_name: "Sheet1".to_string(),
+        reference: "A1:B6".to_string(),
+        totals_row_count: 0,
+        header_row_count: 1,
+        header_row_dxf_id: None,
+        data_dxf_id: None,
+        totals_row_dxf_id: None,
+        columns: Vec::new(),
+        style_info: Default::default(),
+        has_filters: true,
+    };
+    model
+        .model
+        .workbook
+        .tables
+        .insert("Table1".to_string(), table);
+    // Rows 3 and 5 of the table, and one that is not in it
+    for row in [3, 5, 8] {
+        model.set_rows_hidden(0, row, row, true).unwrap();
+    }
+    model.set_user_input(0, 8, 8, "10").unwrap();
+    model.set_user_input(0, 1, 6, "=SUBTOTAL(9,H2:H8)").unwrap();
+    assert_eq!(subtotals(&model), ["120", "120", "3"]);
 }
 
 #[test]

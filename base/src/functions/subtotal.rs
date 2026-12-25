@@ -1,9 +1,9 @@
-use std::cmp::Ordering;
+use std::{cmp::Ordering, collections::HashSet};
 
 use crate::{
     calc_result::CalcResult,
     expressions::{
-        parser::{parse_range, ArrayNode, Node},
+        parser::{ArrayNode, Node},
         token::Error,
         types::CellReferenceIndex,
     },
@@ -15,8 +15,8 @@ use crate::{
 };
 
 /// Excel has a complicated way of filtering + hidden rows
-/// As a first a approximation a table can either have filtered rows or hidden rows, but not both.
-/// Internally hey both will be marked as hidden rows. Hidden rows
+/// A sheet can either have filtered rows or hidden rows, but not both.
+/// Internally they both will be marked as hidden rows: see [`Model::hidden_rows`].
 /// The behaviour is the same for SUBTOTAL(100s,) => ignore those
 /// But changes for the SUBTOTAL(1-11, ) those ignore filtered but take hidden into account.
 /// In Excel filters are non-dynamic. Once you apply filters in a table (say value in column 1 should > 20) they
@@ -140,10 +140,10 @@ fn contains_subtotal(node: &Node) -> bool {
 /// What SUBTOTAL or AGGREGATE leave out of their references, and what they
 /// take that is not a reference.
 struct Rules {
-    /// Rows that the filter of a table or the autofilter of the sheet hides
+    /// The hidden rows of a sheet with a filter
     skip_filtered: bool,
-    /// Rows hidden by hand, or in a collapsed group. A hidden column is never
-    /// left out.
+    /// The hidden rows of a sheet without a filter: hidden by hand, or in a
+    /// collapsed group. A hidden column is never left out.
     skip_hidden: bool,
     /// Error values. If they are not left out, the first one is the result.
     skip_errors: bool,
@@ -174,60 +174,31 @@ struct Collected {
     error: Option<CalcResult>,
 }
 
-#[derive(PartialEq, Debug)]
-pub enum CellTableStatus {
-    Normal,
-    Hidden,
-    Filtered,
-}
-
 impl<'a> Model<'a> {
-    fn get_table_for_cell(&self, sheet_index: u32, row: i32, column: i32) -> bool {
-        let worksheet = match self.workbook.worksheet(sheet_index) {
-            Ok(ws) => ws,
-            Err(_) => return false,
-        };
-        for table in self.workbook.tables.values() {
-            if worksheet.name != table.sheet_name {
-                continue;
-            }
-            // (column, row, column, row)
-            if let Ok((column1, row1, column2, row2)) = parse_range(&table.reference) {
-                if ((column >= column1) && (column <= column2)) && ((row >= row1) && (row <= row2))
-                {
-                    return table.has_filters;
-                }
-            }
-        }
-        false
-    }
-
-    fn cell_hidden_status(
-        &self,
-        sheet_index: u32,
-        row: i32,
-        column: i32,
-    ) -> Result<CellTableStatus, String> {
+    /// The hidden rows of a sheet, and whether they count as hidden by a filter.
+    ///
+    /// Excel does not remember which rows a filter hid. While a column of the
+    /// autofilter or of a table of the sheet is filtered, all the hidden rows
+    /// of the sheet count as filtered: also the ones hidden by hand, and the
+    /// ones that are not in the range of the filter.
+    fn hidden_rows(&self, sheet_index: u32) -> Result<(HashSet<i32>, bool), String> {
         let worksheet = self.workbook.worksheet(sheet_index)?;
-        let mut hidden = false;
-        for row_style in &worksheet.rows {
-            if row_style.r == row {
-                hidden = row_style.hidden;
-                break;
-            }
-        }
-        if !hidden {
-            return Ok(CellTableStatus::Normal);
-        }
-        // The row is hidden, we need to know if a filter did it. The autofilter of the
-        // sheet hides whole rows, so the column does not need to be in its range.
-        if self.is_in_filtered_rows(sheet_index, row)?
-            || self.get_table_for_cell(sheet_index, row, column)
-        {
-            Ok(CellTableStatus::Filtered)
-        } else {
-            Ok(CellTableStatus::Hidden)
-        }
+        let hidden: HashSet<i32> = worksheet
+            .rows
+            .iter()
+            .filter(|row| row.hidden)
+            .map(|row| row.r)
+            .collect();
+        let has_filter = worksheet
+            .auto_filter
+            .as_ref()
+            .is_some_and(|auto_filter| !auto_filter.columns.is_empty())
+            || self
+                .workbook
+                .tables
+                .values()
+                .any(|table| table.has_filters && table.sheet_name == worksheet.name);
+        Ok((hidden, has_filter))
     }
 
     /// True if the formula of the cell has a SUBTOTAL or an AGGREGATE
@@ -365,16 +336,17 @@ impl<'a> Model<'a> {
             .clip_to_used_area(left.sheet, row1, column1, right.row, right.column)
             .map_err(|message| CalcResult::new_error(Error::ERROR, cell, message))?;
 
+        let (hidden, has_filter) = self
+            .hidden_rows(left.sheet)
+            .map_err(|message| CalcResult::new_error(Error::ERROR, cell, message))?;
+        let skip_hidden = if has_filter {
+            rules.skip_filtered
+        } else {
+            rules.skip_hidden
+        };
+
         for row in row1..=row2 {
-            let skip_row = match self
-                .cell_hidden_status(left.sheet, row, column1)
-                .map_err(|message| CalcResult::new_error(Error::ERROR, cell, message))?
-            {
-                CellTableStatus::Normal => false,
-                CellTableStatus::Filtered => rules.skip_filtered,
-                CellTableStatus::Hidden => rules.skip_hidden,
-            };
-            if skip_row {
+            if skip_hidden && hidden.contains(&row) {
                 continue;
             }
             for column in column1..=column2 {
