@@ -1,10 +1,13 @@
 use crate::types::DateSystem;
-use crate::{locale::Locale, number_format::parse_finite_number};
+use crate::{
+    locale::Locale,
+    number_format::{parse_finite_number, to_excel_precision},
+};
 
 use super::{
     dates::{calendar_year, serial_to_weekday, serial_to_ymd, ymd_to_serial},
     lexer::Compare,
-    parser::{ParsePart, Parser, TextToken},
+    parser::{FractionPart, ParsePart, Parser, TextToken},
 };
 
 const SECONDS_PER_DAY: i64 = 86_400;
@@ -146,6 +149,8 @@ fn use_group_separator(use_thousands: bool, digit_index: i32, group_sizes: &str)
 fn section_condition(part: &ParsePart) -> Option<&(Compare, f64)> {
     match part {
         ParsePart::Number(p) => p.condition.as_ref(),
+        ParsePart::General(p) => p.condition.as_ref(),
+        ParsePart::Fraction(p) => p.condition.as_ref(),
         _ => None,
     }
 }
@@ -157,6 +162,14 @@ fn condition_holds(value: f64, (cmp, threshold): &(Compare, f64)) -> bool {
         Compare::GreaterThan => value > *threshold,
         Compare::LessOrEqualThan => value <= *threshold,
         Compare::GreaterOrEqualThan => value >= *threshold,
+    }
+}
+
+fn is_only_for_negatives((cmp, threshold): &(Compare, f64)) -> bool {
+    match cmp {
+        Compare::LessThan => *threshold <= 0.0,
+        Compare::LessOrEqualThan | Compare::Equal => *threshold < 0.0,
+        Compare::GreaterThan | Compare::GreaterOrEqualThan => false,
     }
 }
 
@@ -189,6 +202,311 @@ fn select_conditional_section(value: f64, parts: &[ParsePart]) -> Option<usize> 
     Some(if fallback < parts.len() { fallback } else { 0 })
 }
 
+/// The section for texts: the fourth one, or the last one if it has an `@`
+fn text_section(parts: &[ParsePart]) -> Option<usize> {
+    let last = parts.len().checked_sub(1)?;
+    let has_raw = match &parts[last] {
+        ParsePart::Number(p) => {
+            p.digit_count == 0 && p.tokens.iter().any(|token| matches!(token, TextToken::Raw))
+        }
+        _ => false,
+    };
+    (last == 3 || has_raw).then_some(last)
+}
+
+/// Formats a text: `TEXT("abc","0;-0;0;@!")` is "abc!". A text is left as it is
+/// if the format has no section for texts.
+pub fn format_text(value: &str, format: &str) -> Formatted {
+    let mut parser = Parser::new(format);
+    parser.parse();
+    let parts = parser.parts;
+    if parts.len() > 4 || parts.iter().any(ParsePart::is_error) {
+        return Formatted {
+            text: "#VALUE!".to_owned(),
+            color: None,
+            error: Some("Problem parsing format string".to_owned()),
+        };
+    }
+    let (text, color) = match text_section(&parts).map(|index| &parts[index]) {
+        Some(ParsePart::Number(p)) => {
+            let mut text = String::new();
+            for token in &p.tokens {
+                match token {
+                    TextToken::Raw => text.push_str(value),
+                    token => push_literal(&mut text, token),
+                }
+            }
+            (text, p.color)
+        }
+        _ => (value.to_string(), None),
+    };
+    Formatted {
+        text,
+        color,
+        error: None,
+    }
+}
+
+/// Adds what is shown as it is, whatever the value
+fn push_literal(text: &mut String, token: &TextToken) {
+    match token {
+        TextToken::Literal(c) => text.push(*c),
+        TextToken::Text(t) => text.push_str(t),
+        // we just leave a whitespace. This is what the TEXT function does
+        TextToken::Ghost(_) | TextToken::Spacer(_) => text.push(' '),
+        _ => {}
+    }
+}
+
+/// A number in the "General" format
+fn format_general(mut value: f64, locale: &Locale) -> String {
+    let value_abs = value.abs();
+    if value_abs == 0.0 {
+        return "0".to_string();
+    }
+    let text = if (1.0e-8..1.0e+11).contains(&value_abs) {
+        let text = format!("{value:.9}");
+        text.trim_end_matches('0').trim_end_matches('.').to_string()
+    } else {
+        let exponent = value_abs.log10().floor();
+        value /= 10.0_f64.powf(exponent);
+        let sign = if exponent < 0.0 { '-' } else { '+' };
+        let s = format!("{value:.5}");
+        format!(
+            "{}E{}{:02}",
+            s.trim_end_matches('0').trim_end_matches('.'),
+            sign,
+            exponent.abs()
+        )
+    };
+    if locale.numbers.symbols.decimal != "." {
+        return text.replace('.', &locale.numbers.symbols.decimal);
+    }
+    text
+}
+
+/// The fraction with a denominator up to `limit` that Excel shows for a number
+/// from 0 to 1. It is the last convergent of its continued fraction, not
+/// always the closest fraction: 0.94 with one digit is 1 and not 8/9.
+fn to_fraction(value: f64, limit: i64) -> (i64, i64) {
+    let (mut p0, mut q0) = (1, 0);
+    let (mut p1, mut q1) = (0, 1);
+    let mut rest = value;
+    while rest > 1e-11 {
+        let inverse = 1.0 / rest;
+        let mut a = inverse.floor() as i64;
+        rest = inverse - a as f64;
+        // The number has 15 digits. Its last term may come as 3.9999999
+        let size = (a as f64 + 1.0) * q1 as f64;
+        let noise = (1e-15 * size * size).min(1e-3);
+        if rest > 1.0 - noise {
+            a += 1;
+            rest = 0.0;
+        }
+        let is_last = rest < noise;
+        let mut q2 = a.saturating_mul(q1).saturating_add(q0);
+        if q2 > limit && is_last && a > 1 {
+            // [.., a] is the same number as [.., a - 1, 1]
+            a -= 1;
+            q2 -= q1;
+        }
+        if q2 > limit {
+            break;
+        }
+        (p0, q0, p1, q1) = (p1, q1, a * p1 + p0, q2);
+        if is_last {
+            break;
+        }
+    }
+    (p1, q1)
+}
+
+/// Writes the digits of a number in its placeholders, aligned to the right.
+/// The first placeholder gets the digits that do not fit.
+fn push_digits(text: &mut String, tokens: &[TextToken], number: &str, group: Option<(&str, &str)>) {
+    let count = tokens
+        .iter()
+        .filter(|token| matches!(token, TextToken::Digit(_)))
+        .count() as i32;
+    let digits: Vec<char> = number.chars().collect();
+    let len = digits.len() as i32;
+    let push = |text: &mut String, digit: char, position: i32| {
+        text.push(digit);
+        if let Some((separator, sizes)) = group {
+            if use_group_separator(true, position, sizes) {
+                text.push_str(separator);
+            }
+        }
+    };
+    let mut placeholder = 0;
+    for token in tokens {
+        let TextToken::Digit(digit) = token else {
+            push_literal(text, token);
+            continue;
+        };
+        // The digits to the right of this one, itself included
+        let position = count - placeholder;
+        if placeholder == 0 && len > count {
+            for (index, c) in digits[..(len - count) as usize].iter().enumerate() {
+                push(text, *c, len - index as i32);
+            }
+        }
+        if position <= len {
+            push(text, digits[(len - position) as usize], position);
+        } else if digit.kind == '0' {
+            push(text, '0', position);
+        } else if digit.kind == '?' {
+            text.push(' ');
+        }
+        placeholder += 1;
+    }
+}
+
+fn format_fraction(value: f64, part: &FractionPart, locale: &Locale) -> String {
+    let is_digit = |token: &TextToken| matches!(token, TextToken::Digit(_));
+    let has_kind = |tokens: &[TextToken], kind: char| {
+        tokens
+            .iter()
+            .any(|token| matches!(token, TextToken::Digit(digit) if digit.kind == kind))
+    };
+    let tokens = &part.tokens;
+    let numerator_tokens = &tokens[part.numerator..part.slash];
+    // The digits of the denominator, without the spaces before
+    let (denominator_start, denominator_end) = match &tokens[part.slash] {
+        TextToken::Denominator(_) => (part.slash + 1, part.slash + 1),
+        _ => {
+            let after = part.slash + 1;
+            let start = tokens[after..]
+                .iter()
+                .position(is_digit)
+                .map_or(tokens.len(), |index| after + index);
+            let end = tokens[start..]
+                .iter()
+                .position(|token| !is_digit(token))
+                .map_or(tokens.len(), |index| start + index);
+            (start, end)
+        }
+    };
+    let denominator_tokens = &tokens[denominator_start..denominator_end];
+    // The integer part has all the digits before, and what is between them
+    let integer = tokens[..part.numerator]
+        .iter()
+        .position(is_digit)
+        .zip(tokens[..part.numerator].iter().rposition(is_digit));
+
+    let number = to_excel_precision(value.abs() * 100_f64.powi(part.percent), 15);
+    let mut whole = number.floor();
+    let rest = to_excel_precision(
+        number - whole,
+        15 - (whole.log10().max(-1.0) as usize + 1).min(14),
+    );
+    let (mut numerator, denominator) = match &tokens[part.slash] {
+        TextToken::Denominator(denominator) => {
+            ((rest * *denominator as f64).round() as i64, *denominator)
+        }
+        _ => {
+            let digits = denominator_tokens.len().min(5) as u32;
+            to_fraction(rest, 10_i64.pow(digits) - 1)
+        }
+    };
+    if numerator == denominator {
+        whole += 1.0;
+        numerator = 0;
+    }
+
+    let mut text = String::new();
+    if value < 0.0 {
+        text.push('-');
+    }
+    if let Some(currency) = part.currency {
+        text.push(currency);
+    }
+    let mut numerator_digits = numerator.to_string();
+    let mut is_blank = false;
+    if let Some((first, last)) = integer {
+        let integer_tokens = &tokens[first..last + 1];
+        let between = &tokens[last + 1..part.numerator];
+        // Without a fraction only its place is left, unless it has zeros
+        is_blank = numerator == 0 && !has_kind(numerator_tokens, '0');
+        let leaves_space = has_kind(numerator_tokens, '?');
+        for token in &tokens[..first] {
+            push_literal(&mut text, token);
+        }
+        let digits = if whole > 0.0 {
+            format!("{whole}")
+        } else if is_blank {
+            "0".to_string()
+        } else {
+            String::new()
+        };
+        let group = part.use_thousands.then_some((
+            locale.numbers.symbols.group.as_str(),
+            locale.numbers.decimal_formats.standard.as_str(),
+        ));
+        let start = text.len();
+        push_digits(&mut text, integer_tokens, &digits, group);
+        let mut separator = String::new();
+        for token in between {
+            push_literal(&mut separator, token);
+        }
+        if is_blank || text.len() == start {
+            // What separates the integer and the fraction needs both
+            if leaves_space {
+                text.extend(separator.chars().map(|_| ' '));
+            }
+        } else {
+            text.push_str(&separator);
+        }
+        if is_blank {
+            numerator_digits.clear();
+        }
+        if is_blank && !leaves_space {
+            for token in &tokens[denominator_end..] {
+                push_literal(&mut text, token);
+            }
+            return text;
+        }
+    } else {
+        for token in &tokens[..part.numerator] {
+            push_literal(&mut text, token);
+        }
+        numerator_digits = format!("{}", whole * denominator as f64 + numerator as f64);
+    }
+
+    let mut fraction = String::new();
+    push_digits(&mut fraction, numerator_tokens, &numerator_digits, None);
+    match &tokens[part.slash] {
+        TextToken::Denominator(denominator) => fraction.push_str(&format!("/{denominator}")),
+        _ => {
+            fraction.push('/');
+            for token in &tokens[part.slash + 1..denominator_start] {
+                push_literal(&mut fraction, token);
+            }
+            let digits = denominator.to_string();
+            if has_kind(denominator_tokens, '0') {
+                push_digits(&mut fraction, denominator_tokens, &digits, None);
+            } else {
+                // Aligned to the left
+                fraction.push_str(&digits);
+                for token in denominator_tokens.iter().skip(digits.len()) {
+                    if matches!(token, TextToken::Digit(digit) if digit.kind == '?') {
+                        fraction.push(' ');
+                    }
+                }
+            }
+        }
+    }
+    if is_blank {
+        text.extend(fraction.chars().map(|_| ' '));
+    } else {
+        text.push_str(&fraction);
+    }
+    for token in &tokens[denominator_end..] {
+        push_literal(&mut text, token);
+    }
+    text
+}
+
 pub fn format_number(
     value_original: f64,
     format: &str,
@@ -197,7 +515,21 @@ pub fn format_number(
 ) -> Formatted {
     let mut parser = Parser::new(format);
     parser.parse();
-    let parts = parser.parts;
+    let mut parts = parser.parts;
+    // The section for texts is not used for a number. If it is the only one
+    // the number is shown as in `General`, without what the section adds to it
+    if let Some(index) = text_section(&parts) {
+        if index < 3 {
+            parts.truncate(index);
+        }
+        if parts.is_empty() {
+            return Formatted {
+                text: format_general(value_original, locale),
+                color: None,
+                error: None,
+            };
+        }
+    }
     // There are four parts:
     // 1) Positive numbers
     // 2) Negative numbers
@@ -219,8 +551,12 @@ pub fn format_number(
         };
     }
     if let Some(index) = select_conditional_section(value, &parts) {
-        // The value keeps its sign: a negative number shows its minus sign
+        // The value keeps its sign: a negative number shows its minus sign...
         part = &parts[index];
+        // ...unless the section is only for negative numbers
+        if section_condition(part).is_some_and(is_only_for_negatives) {
+            value = value.abs();
+        }
     } else {
         match parts.len() {
             1 => {
@@ -271,49 +607,28 @@ pub fn format_number(
             color: None,
             error: Some("Problem parsing format string".to_owned()),
         },
-        ParsePart::General(..) => {
-            // FIXME: This is "General formatting"
-            // We should have different codepaths for general formatting and errors
-            let value_abs = value.abs();
-            if (1.0e-8..1.0e+11).contains(&value_abs) {
-                let mut text = format!("{value:.9}");
-                text = text.trim_end_matches('0').trim_end_matches('.').to_string();
-                if locale.numbers.symbols.decimal != "." {
-                    text = text.replace('.', &locale.numbers.symbols.decimal.to_string());
-                }
-                Formatted {
-                    text,
-                    color: None,
-                    error: None,
-                }
-            } else {
-                if value_abs == 0.0 {
-                    return Formatted {
-                        text: "0".to_string(),
-                        color: None,
-                        error: None,
-                    };
-                }
-                let exponent = value_abs.log10().floor();
-                value /= 10.0_f64.powf(exponent);
-                let sign = if exponent < 0.0 { '-' } else { '+' };
-                let s = format!("{value:.5}");
-                let mut text = format!(
-                    "{}E{}{:02}",
-                    s.trim_end_matches('0').trim_end_matches('.'),
-                    sign,
-                    exponent.abs()
-                );
-                if locale.numbers.symbols.decimal != "." {
-                    text = text.replace('.', &locale.numbers.symbols.decimal.to_string());
-                }
-                Formatted {
-                    text,
-                    color: None,
-                    error: None,
+        ParsePart::General(p) => {
+            let mut text = String::new();
+            if value < 0.0 {
+                text.push('-');
+            }
+            for token in &p.tokens {
+                match token {
+                    TextToken::General => text.push_str(&format_general(value.abs(), locale)),
+                    token => push_literal(&mut text, token),
                 }
             }
+            Formatted {
+                text,
+                color: p.color,
+                error: None,
+            }
         }
+        ParsePart::Fraction(p) => Formatted {
+            text: format_fraction(value, p, locale),
+            color: p.color,
+            error: None,
+        },
         ParsePart::Date(p) => {
             let tokens = &p.tokens;
             // The 1904 system shows a negative value as the date and time of
@@ -357,17 +672,23 @@ pub fn format_number(
                 .saturating_add(seconds_of_day);
             let serial = day as i64;
             let date = serial_to_ymd(serial, date_system).ok();
+            // In Excel a number that is not a date does not show a time either.
+            // And neither does a time that rounds up past the last day:
+            // 9999-12-31 23:59:59.6 is #VALUE!
+            let is_negative_in_excel = value < 0.0 && date_system == DateSystem::Excel1900;
+            if is_negative_in_excel || (date.is_none() && value > 0.0) {
+                return Formatted {
+                    text: "#VALUE!".to_owned(),
+                    color: None,
+                    error: Some(format!("Invalid date value: '{value}'")),
+                };
+            }
             let weekday = serial_to_weekday(serial, date_system).ok();
             let invalid_date = |value: f64| Formatted {
                 text: "#VALUE!".to_owned(),
                 color: None,
                 error: Some(format!("Invalid date value: '{value}'")),
             };
-            // A time that rounds up past the last day is not a valid date, even
-            // when the format only shows the time: 9999-12-31 23:59:59.6 is #VALUE!
-            if date.is_none() && value.floor() < day {
-                return invalid_date(value);
-            }
             for token in tokens {
                 match token {
                     TextToken::Literal(c) => {
@@ -391,6 +712,7 @@ pub fn format_number(
                     }
                     TextToken::Digit(_) => {}
                     TextToken::Period => {}
+                    TextToken::General | TextToken::Denominator(_) => {}
                     TextToken::Day => match date {
                         Some(date) => {
                             let day = date.day as usize;
@@ -607,6 +929,12 @@ pub fn format_number(
             let is_negative = value < 0.0 && !number.is_zero();
             let mut needs_period = false;
 
+            // Without digits only the sign is left of a negative number
+            let has_digits = tokens.iter().any(|t| matches!(t, TextToken::Digit(_)));
+            if value < 0.0 && !has_digits {
+                text = format!("-{text}");
+            }
+
             for token in tokens {
                 match token {
                     TextToken::Literal(c) => {
@@ -744,6 +1072,10 @@ pub fn format_number(
                                 digit_index += number_index + 1;
                             }
                         }
+                    }
+                    TextToken::General => {}
+                    TextToken::Denominator(denominator) => {
+                        text = format!("{text}/{denominator}");
                     }
                     // Date tokens should not be present
                     TextToken::Day => {}

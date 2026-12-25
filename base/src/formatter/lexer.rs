@@ -25,6 +25,7 @@ pub enum Token {
     Sharp,         // #
     Zero,          // 0
     QuestionMark,  // ?
+    Denominator(i64), // /8, the fixed denominator of a fraction
     Scientific,    // E+
     ScientificMinus, // E-
     General,       // General
@@ -334,6 +335,18 @@ impl Lexer {
         let ch = self.read_next_char();
         match ch {
             Some(x) => match x {
+                '/' if matches!(self.peek_char(), Some('1'..='9')) => {
+                    let mut denominator = 0;
+                    while let Some(digit) = self.peek_char().and_then(|c| c.to_digit(10)) {
+                        denominator = denominator * 10 + i64::from(digit);
+                        if denominator > 99_999 {
+                            self.set_error("The denominator is too large");
+                            return Token::ILLEGAL;
+                        }
+                        self.read_next_char();
+                    }
+                    Token::Denominator(denominator)
+                }
                 '$' | '€' | '(' | ')' | '/' | ':' | '+' | '-' | '^' | '\'' | '{' | '}' | '<'
                 | '=' | '!' | '~' | '>' | ' ' => Token::Literal(x),
                 '?' => Token::QuestionMark,

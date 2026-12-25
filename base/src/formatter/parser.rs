@@ -13,6 +13,9 @@ pub enum TextToken {
     Spacer(char),
     // Text
     Raw,
+    General,
+    // The fixed denominator of a fraction with the slash
+    Denominator(i64),
     Digit(Digit),
     Period,
     // Dates
@@ -67,13 +70,33 @@ pub struct DatePart {
 
 pub struct ErrorPart {}
 
-pub struct GeneralPart {}
+/// `General`, that can have text around: `General "kg"`
+pub struct GeneralPart {
+    pub color: Option<i32>,
+    pub condition: Option<(Compare, f64)>,
+    pub tokens: Vec<TextToken>,
+}
+
+/// A format that shows a fraction: `# ?/?`, `0/0` or `# ??/16`
+pub struct FractionPart {
+    pub color: Option<i32>,
+    pub condition: Option<(Compare, f64)>,
+    pub use_thousands: bool,
+    pub percent: i32,
+    pub currency: Option<char>,
+    pub tokens: Vec<TextToken>,
+    /// Position in `tokens` of the first digit of the numerator
+    pub numerator: usize,
+    /// Position in `tokens` of the slash
+    pub slash: usize,
+}
 
 pub enum ParsePart {
     Number(NumberPart),
     Date(DatePart),
     Error(ErrorPart),
     General(GeneralPart),
+    Fraction(FractionPart),
 }
 
 pub struct Parser {
@@ -109,6 +132,7 @@ impl ParsePart {
             ParsePart::Number(..) => false,
             ParsePart::Error(..) => true,
             ParsePart::General(..) => false,
+            ParsePart::Fraction(..) => false,
         }
     }
     pub fn is_date(&self) -> bool {
@@ -117,6 +141,7 @@ impl ParsePart {
             ParsePart::Number(..) => false,
             ParsePart::Error(..) => false,
             ParsePart::General(..) => false,
+            ParsePart::Fraction(..) => false,
         }
     }
 }
@@ -132,13 +157,19 @@ impl Parser {
         Parser { parts, lexer }
     }
     pub fn parse(&mut self) {
-        while self.lexer.peek_token() != Token::EOF {
-            let part = self.parse_part();
+        loop {
+            let (part, is_last) = self.parse_part();
             self.parts.push(part);
+            if is_last {
+                break;
+            }
         }
     }
 
-    fn parse_part(&mut self) -> ParsePart {
+    /// Parses a section and tells whether it is the last one. The section after
+    /// a separator is there even if it is empty: `0;` shows nothing for the
+    /// negative numbers. And so is the only section of an empty format.
+    fn parse_part(&mut self) -> (ParsePart, bool) {
         let mut token = self.lexer.next_token();
         let mut digit_count = 0;
         let mut precision = 0;
@@ -160,6 +191,7 @@ impl Parser {
         let mut index = 0;
         let mut currency = None;
         let mut is_time = false;
+        let mut is_general = false;
 
         while token != Token::EOF && token != Token::Separator {
             let next_token = self.lexer.next_token();
@@ -177,11 +209,11 @@ impl Parser {
             }
             match token {
                 Token::General => {
-                    if tokens.is_empty() {
-                        return ParsePart::General(GeneralPart {});
-                    } else {
-                        return ParsePart::Error(ErrorPart {});
-                    }
+                    is_general = true;
+                    tokens.push(TextToken::General);
+                }
+                Token::Denominator(value) => {
+                    tokens.push(TextToken::Denominator(value));
                 }
                 Token::Comma => {
                     // If it is in between digit tokens then we use the thousand separator
@@ -381,7 +413,7 @@ impl Parser {
                     tokens.push(TextToken::Raw);
                 }
                 Token::ILLEGAL => {
-                    return ParsePart::Error(ErrorPart {});
+                    return (ParsePart::Error(ErrorPart {}), true);
                 }
                 Token::EOF => {}
                 Token::ElapsedHour => {
@@ -418,7 +450,42 @@ impl Parser {
             last_token_is_digit = token_is_digit;
             token = next_token;
         }
-        if is_date {
+        let is_last = token == Token::EOF;
+        if is_general {
+            if is_date || is_number {
+                return (ParsePart::Error(ErrorPart {}), true);
+            }
+            return (
+                ParsePart::General(GeneralPart {
+                    color,
+                    condition,
+                    tokens,
+                }),
+                is_last,
+            );
+        }
+        if !is_date && is_number {
+            match find_fraction(&tokens) {
+                Ok(Some((numerator, slash))) => {
+                    return (
+                        ParsePart::Fraction(FractionPart {
+                            color,
+                            condition,
+                            use_thousands,
+                            percent,
+                            currency,
+                            tokens,
+                            numerator,
+                            slash,
+                        }),
+                        is_last,
+                    )
+                }
+                Ok(None) => {}
+                Err(()) => return (ParsePart::Error(ErrorPart {}), true),
+            }
+        }
+        let part = if is_date {
             // `m` and `mm` just before the seconds are minutes, as in `mm:ss`
             // (right after the hours they already are)
             for i in 0..tokens.len() {
@@ -442,7 +509,7 @@ impl Parser {
                 }
             }
             if is_number {
-                return ParsePart::Error(ErrorPart {});
+                return (ParsePart::Error(ErrorPart {}), true);
             }
             ParsePart::Date(DatePart {
                 color,
@@ -464,6 +531,55 @@ impl Parser {
                 exponent_digit_count,
                 currency,
             })
+        };
+        (part, is_last)
+    }
+}
+
+/// Where the numerator and the slash of a fraction are. The numerator is the
+/// digits just before the slash, there can be spaces between them. A slash
+/// without digits on both sides is just text. Decimals, two fractions or an
+/// exponent are an error.
+fn find_fraction(tokens: &[TextToken]) -> Result<Option<(usize, usize)>, ()> {
+    let is_digit = |token: &TextToken| matches!(token, TextToken::Digit(_));
+    let is_space = |token: &TextToken| matches!(token, TextToken::Literal(' '));
+    let mut result = None;
+    for (slash, token) in tokens.iter().enumerate() {
+        let has_denominator = match token {
+            TextToken::Denominator(_) => true,
+            TextToken::Literal('/') => tokens[slash + 1..]
+                .iter()
+                .find(|token| !is_space(token))
+                .is_some_and(is_digit),
+            _ => false,
+        };
+        let before = &tokens[..slash];
+        let last_digit = before
+            .iter()
+            .rposition(|token| !is_space(token))
+            .filter(|last| is_digit(&before[*last]));
+        match (has_denominator, last_digit) {
+            (true, Some(_)) if result.is_some() => return Err(()),
+            (true, Some(last)) => {
+                let numerator = before[..last]
+                    .iter()
+                    .rposition(|token| !is_digit(token))
+                    .map_or(0, |index| index + 1);
+                result = Some((numerator, slash));
+            }
+            (false, _) => {}
+            // As in `8/8`: the digits of a number have to be placeholders
+            (true, None) if matches!(token, TextToken::Denominator(_)) => return Err(()),
+            (true, None) => {}
         }
     }
+    let only_integers = tokens.iter().all(|token| match token {
+        TextToken::Digit(digit) => digit.number.is_integer(),
+        TextToken::Period => false,
+        _ => true,
+    });
+    if result.is_some() && !only_integers {
+        return Err(());
+    }
+    Ok(result)
 }

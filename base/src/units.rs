@@ -85,6 +85,7 @@ fn get_units_from_format_string(num_fmt: &str) -> Option<Units> {
         ParsePart::Date(_) => Some(Units::Date(num_fmt.to_string())),
         ParsePart::Error(_) => None,
         ParsePart::General(_) => None,
+        ParsePart::Fraction(_) => None,
     }
 }
 

@@ -1,19 +1,21 @@
 use crate::{
     arithmetic::{array_of_errors, bcast_idx},
     calc_result::CalcResult,
-    cast::{array_node_to_string, calc_result_to_array_node, StringOrArray},
+    cast::{array_node_to_string, calc_result_to_array_node, text_to_number, StringOrArray},
     expressions::{
         parser::{ArrayNode, Node},
         token::Error,
         types::CellReferenceIndex,
     },
-    formatter::format::{format_number, parse_formatted_number},
+    formatter::format::{format_number, format_text, parse_formatted_number},
     functions::{
         text::util::{lowercase, substitute, text_after, text_before, uppercase_char, Case},
         util::from_wildcard_to_regex,
     },
+    locale::Locale,
     model::Model,
     number_format::{number_to_text, to_precision},
+    types::DateSystem,
 };
 
 /// An argument of a text function that works element by element (LEFT, MID,
@@ -336,6 +338,29 @@ fn concat_number(result: String, value: f64) -> String {
     result + &number_to_text(value)
 }
 
+fn boolean_to_text(value: bool) -> String {
+    if value { "TRUE" } else { "FALSE" }.to_string()
+}
+
+/// Formats a number, or a text (the `Err`), for TEXT. A text that reads as a
+/// number is formatted as that number: `TEXT("5","0.00")` is "5.00". `None` if
+/// it can not be done.
+fn format_value(
+    value: Result<f64, String>,
+    format_code: &str,
+    locale: &Locale,
+    date_system: DateSystem,
+) -> Option<String> {
+    let formatted = match value {
+        Ok(number) => format_number(number, format_code, locale, date_system),
+        Err(text) => match text_to_number(&text, locale, date_system) {
+            Some(number) => format_number(number, format_code, locale, date_system),
+            None => format_text(&text, format_code),
+        },
+    };
+    formatted.error.is_none().then_some(formatted.text)
+}
+
 impl<'a> Model<'a> {
     pub(crate) fn fn_concat(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let mut result = "".to_string();
@@ -454,35 +479,26 @@ impl<'a> Model<'a> {
                 };
                 let locale = self.locale;
                 let date_system = self.date_system();
-                let mut output = Vec::with_capacity(arr.len());
-                for row in arr {
-                    let mut data_row = Vec::with_capacity(row.len());
-                    for node in row {
-                        let out = match node {
-                            ArrayNode::Number(f) => {
-                                let d = format_number(f, &format_code, locale, date_system);
-                                if d.error.is_some() {
-                                    ArrayNode::Error(Error::VALUE)
-                                } else {
-                                    ArrayNode::String(d.text)
+                let output = arr
+                    .into_iter()
+                    .map(|row| {
+                        row.into_iter()
+                            .map(|node| {
+                                let text = match node {
+                                    ArrayNode::Error(error) => return ArrayNode::Error(error),
+                                    ArrayNode::Number(f) => Ok(f),
+                                    ArrayNode::Empty => Ok(0.0),
+                                    ArrayNode::Boolean(b) => Err(boolean_to_text(b)),
+                                    ArrayNode::String(s) => Err(s),
+                                };
+                                match format_value(text, &format_code, locale, date_system) {
+                                    Some(text) => ArrayNode::String(text),
+                                    None => ArrayNode::Error(Error::VALUE),
                                 }
-                            }
-                            ArrayNode::Empty => {
-                                let d = format_number(0.0, &format_code, locale, date_system);
-                                if d.error.is_some() {
-                                    ArrayNode::Error(Error::VALUE)
-                                } else {
-                                    ArrayNode::String(d.text)
-                                }
-                            }
-                            ArrayNode::Boolean(b) => ArrayNode::Boolean(b),
-                            ArrayNode::String(s) => ArrayNode::String(s),
-                            e @ ArrayNode::Error(_) => e,
-                        };
-                        data_row.push(out);
-                    }
-                    output.push(data_row);
-                }
+                            })
+                            .collect()
+                    })
+                    .collect();
                 CalcResult::Array(output)
             }
             error @ CalcResult::Error { .. } => error,
@@ -494,9 +510,9 @@ impl<'a> Model<'a> {
                     Err(s) => return s,
                 };
                 let value = match other {
-                    CalcResult::Number(f) => f,
-                    CalcResult::String(s) => return CalcResult::String(s),
-                    CalcResult::Boolean(b) => return CalcResult::Boolean(b),
+                    CalcResult::Number(f) => Ok(f),
+                    CalcResult::String(s) => Err(s),
+                    CalcResult::Boolean(b) => Err(boolean_to_text(b)),
                     CalcResult::Range { .. } => {
                         return CalcResult::Error {
                             error: Error::NIMPL,
@@ -504,7 +520,7 @@ impl<'a> Model<'a> {
                             message: "Implicit Intersection not implemented".to_string(),
                         };
                     }
-                    CalcResult::EmptyCell | CalcResult::EmptyArg => 0.0,
+                    CalcResult::EmptyCell | CalcResult::EmptyArg => Ok(0.0),
                     CalcResult::Error { .. }
                     | CalcResult::Array(_)
                     | CalcResult::Lambda(_)
@@ -512,15 +528,12 @@ impl<'a> Model<'a> {
                         unreachable!()
                     }
                 };
-                let d = format_number(value, &format_code, self.locale, self.date_system());
-                if d.error.is_some() {
-                    return CalcResult::Error {
-                        error: Error::VALUE,
-                        origin: cell,
-                        message: "Invalid format code".to_string(),
-                    };
+                match format_value(value, &format_code, self.locale, self.date_system()) {
+                    Some(text) => CalcResult::String(text),
+                    None => {
+                        CalcResult::new_error(Error::VALUE, cell, "Invalid format code".to_string())
+                    }
                 }
-                CalcResult::String(d.text)
             }
         }
     }

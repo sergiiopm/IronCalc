@@ -61,6 +61,7 @@ mod test_fn_subtotal;
 mod test_fn_sum;
 mod test_fn_sumif_array;
 mod test_fn_sumifs;
+mod test_fn_text_texts;
 mod test_fn_time;
 mod test_fn_tvm_small_rate;
 mod test_fn_type_array;
