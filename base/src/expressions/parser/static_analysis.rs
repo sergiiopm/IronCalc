@@ -1,3 +1,4 @@
+use crate::expressions::utils::column_to_number;
 use crate::functions::Function;
 
 use super::Node;
@@ -18,6 +19,43 @@ fn get_re() -> &'static Regex {
 
 fn is_range_reference(s: &str) -> bool {
     get_re().is_match(s)
+}
+
+static NAME_REFERENCE_REGEX: OnceLock<Regex> = OnceLock::new();
+
+/// What a defined name is, when that can be told without evaluating it: a
+/// cell, a range or a constant.
+#[allow(clippy::expect_used)]
+fn static_analysis_name(formula: &str) -> StaticResult {
+    let formula = formula.trim().trim_start_matches('=');
+    let text = formula
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'));
+    if text.is_some_and(|text| !text.replace("\"\"", "").contains('"'))
+        || formula.parse::<f64>().is_ok_and(f64::is_finite)
+        || formula.eq_ignore_ascii_case("TRUE")
+        || formula.eq_ignore_ascii_case("FALSE")
+    {
+        return StaticResult::Scalar;
+    }
+    let reference = NAME_REFERENCE_REGEX.get_or_init(|| {
+        Regex::new(
+            r"^(?:'(?:[^']|'')+'|[\w.]+)!\$([A-Za-z]{1,3})\$([0-9]{1,7})(?::\$([A-Za-z]{1,3})\$([0-9]{1,7}))?$",
+        )
+        .expect("Regex is known to be valid")
+    });
+    let Some(ends) = reference.captures(formula) else {
+        return StaticResult::Unknown;
+    };
+    let column = |i: usize| column_to_number(&ends.get(i)?.as_str().to_ascii_uppercase()).ok();
+    let row = |i: usize| ends.get(i)?.as_str().parse::<i32>().ok();
+    match (column(1), row(2), column(3), row(4)) {
+        (Some(_), Some(_), None, None) => StaticResult::Scalar,
+        (Some(column1), Some(row1), Some(column2), Some(row2)) => {
+            StaticResult::Range((row2 - row1).abs() + 1, (column2 - column1).abs() + 1)
+        }
+        _ => StaticResult::Unknown,
+    }
 }
 
 /*
@@ -569,10 +607,11 @@ pub(crate) fn run_static_analysis_on_node(node: &Node) -> StaticResult {
         | Node::CompareKind { left, right, .. } => static_analysis_op_nodes(left, right),
 
         // defined names
-        Node::DefinedNameKind { .. } => {
+        Node::DefinedNameKind { formula, .. } => match static_analysis_name(formula) {
+            StaticResult::Scalar => StaticResult::Scalar,
             // TODO: We could do better if we tracked the defined names
-            StaticResult::Unknown
-        }
+            _ => StaticResult::Unknown,
+        },
         Node::NamedVariableKind { .. } => StaticResult::Scalar,
         Node::TableNameKind(_) => StaticResult::Unknown,
         Node::FunctionKind { kind, args } => static_analysis_on_function(kind, args),
@@ -728,14 +767,34 @@ fn static_analysis_indirect(_args: &[Node]) -> StaticResult {
 }
 
 fn static_analysis_index(args: &[Node]) -> StaticResult {
-    // With a row and a column that are both written as numbers, and neither
-    // is 0 (the whole column or row), INDEX gives a single cell:
-    // `INDEX(A1:C5,3,1)` or `INDEX((A1:A5,C1:C5),3,1,2)`
-    let is_position = |node: &Node| matches!(node, Node::NumberKind(f) if *f >= 1.0);
-    if let (Some(row), Some(column)) = (args.get(1), args.get(2)) {
-        if is_position(row) && is_position(column) {
+    // With a row and a column that cannot be 0 (the whole column or row),
+    // INDEX gives a single cell: `INDEX(A1:C5,3,1)` or
+    // `INDEX((A1:A5,C1:C5),3,MATCH("x",A1:C1,0),2)`. MATCH never gives 0.
+    let is_position = |node: &Node| match node {
+        Node::NumberKind(f) => *f >= 1.0,
+        Node::FunctionKind {
+            kind: Function::Match,
+            args,
+        } => args.first().is_some_and(|value| {
+            matches!(run_static_analysis_on_node(value), StaticResult::Scalar)
+        }),
+        _ => false,
+    };
+    match args {
+        [_, row, column] | [_, row, column, _] if is_position(row) && is_position(column) => {
             return StaticResult::Scalar;
         }
+        // One number is enough in a single row or column
+        [cells, position] if is_position(position) => {
+            let size = match cells {
+                Node::DefinedNameKind { formula, .. } => static_analysis_name(formula),
+                _ => run_static_analysis_on_node(cells),
+            };
+            if matches!(size, StaticResult::Range(1, _) | StaticResult::Range(_, 1)) {
+                return StaticResult::Scalar;
+            }
+        }
+        _ => {}
     }
     // Otherwise INDEX has two forms that are indistinguishable at parse time.
     StaticResult::Unknown

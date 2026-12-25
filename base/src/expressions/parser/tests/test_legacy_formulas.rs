@@ -75,7 +75,7 @@ fn arguments_that_take_ranges() {
         (r#"MATCH("a",A1:A6&"",0)"#, r#"MATCH("a",@A1:A6&"",0)"#),
         (
             r#"INDEX(A1:A6,MATCH(1,(A1:A6="Sur")*(B1:B6=4),0))"#,
-            r#"@INDEX(A1:A6,MATCH(1,(@A1:A6="Sur")*(@B1:B6=4),0))"#,
+            r#"INDEX(A1:A6,MATCH(1,(@A1:A6="Sur")*(@B1:B6=4),0))"#,
         ),
     ]);
 }

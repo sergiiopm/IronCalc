@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use crate::expressions::parser::static_analysis::add_implicit_intersection;
 use crate::expressions::parser::stringify::to_rc_format;
 use crate::expressions::parser::tests::utils::{new_parser, to_english_localized_string};
 use crate::expressions::parser::{DefinedNameS, Node, Parser};
@@ -35,6 +36,55 @@ fn scope_and_sheet(node: &Node) -> (Option<u32>, Option<(u32, String)>) {
     match node {
         Node::DefinedNameKind { scope, sheet, .. } => (*scope, sheet.clone()),
         _ => panic!("not a defined name: {node:?}"),
+    }
+}
+
+// What Excel shows (`Formula2`) of formulas from before dynamic arrays
+#[test]
+fn intersections_of_names() {
+    let names = [
+        ("Cell", "Tests!$B$1"),
+        ("Far", "'Q1 Sales'!$C$3"),
+        ("Rate", "0.21"),
+        ("Word", "\"a\""),
+        ("Column", "Tests!$A$1:$A$9"),
+        ("Block", "Tests!$A$1:$B$9"),
+        ("Moving", "OFFSET(Tests!$A$1,0,0,COUNT(Tests!$A:$A),1)"),
+    ];
+    let names = names.map(|(name, formula)| (name.to_string(), None, formula.to_string()));
+    let sheets = vec!["Tests".to_string(), "Q1 Sales".to_string()];
+    let mut parser = new_parser(sheets, names.to_vec(), HashMap::new());
+    for (formula, excel) in [
+        ("ROUND(Cell*A1,2)", "ROUND(Cell*A1,2)"),
+        ("ROUND(Rate,2)", "ROUND(Rate,2)"),
+        ("ROUND(Word,2)", "ROUND(Word,2)"),
+        ("ROUND(Far,2)", "ROUND(Far,2)"),
+        ("IF(Cell>1,Rate,0)", "IF(Cell>1,Rate,0)"),
+        ("Rate&\"a\"", "Rate&\"a\""),
+        ("YEAR(Cell)", "YEAR(Cell)"),
+        ("ROUND(Column,2)", "ROUND(@Column,2)"),
+        ("Column*2", "@Column*2"),
+        ("INDEX(Column,2)", "INDEX(Column,2)"),
+        ("INDEX(Column,Cell)", "@INDEX(Column,Cell)"),
+        ("INDEX(Moving,2)", "@INDEX(Moving,2)"),
+        ("INDEX(Block,2,1)", "INDEX(Block,2,1)"),
+        ("INDEX(A1:A9,3)", "INDEX(A1:A9,3)"),
+        ("INDEX(A1:C1,3)&A2", "INDEX(A1:C1,3)&A2"),
+        ("INDEX(A1:A9,B1)", "@INDEX(A1:A9,B1)"),
+        ("INDEX(A1:A9,0)", "@INDEX(A1:A9,0)"),
+        ("INDEX(A1:B9,3,0)", "@INDEX(A1:B9,3,0)"),
+        (
+            "INDEX(A1:A9,MATCH(1,A1:A9,0))",
+            "INDEX(A1:A9,MATCH(1,A1:A9,0))",
+        ),
+        (
+            "INDEX(A1:B9,MATCH(Cell,A1:A9,0),MATCH(1,A1:B1,0))",
+            "INDEX(A1:B9,MATCH(Cell,A1:A9,0),MATCH(1,A1:B1,0))",
+        ),
+    ] {
+        let mut node = parser.parse(formula, &tests_a1());
+        add_implicit_intersection(&mut node, true);
+        assert_eq!(to_english_localized_string(&node, &tests_a1()), excel);
     }
 }
 
