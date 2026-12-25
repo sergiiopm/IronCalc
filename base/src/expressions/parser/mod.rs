@@ -120,7 +120,7 @@ fn is_reference_node(node: &Node) -> bool {
         | Node::WrongRangeKind { .. }
         | Node::ErrorKind(token::Error::REF) => true,
         Node::FunctionKind { kind, .. } => {
-            kind.returns_reference() || matches!(kind, Function::Index)
+            kind.returns_reference() || matches!(kind, Function::Index | Function::Xlookup)
         }
         _ => false,
     }

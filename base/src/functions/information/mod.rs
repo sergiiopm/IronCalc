@@ -116,9 +116,9 @@ impl<'a> Model<'a> {
     fn gives_reference(&mut self, node: &Node, cell: CellReferenceIndex) -> bool {
         match node {
             Node::ReferenceKind { .. } | Node::RangeKind { .. } | Node::OpRangeKind { .. } => true,
-            // INDEX gives a reference when what it indexes is one
+            // These give a reference when what they choose is one
             Node::FunctionKind {
-                kind: Function::Index,
+                kind: Function::Index | Function::Xlookup | Function::Choose | Function::If,
                 ..
             } => matches!(
                 self.evaluate_node_with_reference(node, cell),

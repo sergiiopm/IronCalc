@@ -689,6 +689,33 @@ fn static_analysis_offset(args: &[Node]) -> StaticResult {
     StaticResult::Scalar
 }
 
+fn static_analysis_xlookup(args: &[Node]) -> StaticResult {
+    let (Some(lookup), Some(result)) = (args.get(1), args.get(2)) else {
+        return StaticResult::Scalar;
+    };
+    // What is given if nothing is found can be a range or an array too
+    if let Some(if_not_found) = args.get(3) {
+        if !matches!(
+            run_static_analysis_on_node(if_not_found),
+            StaticResult::Scalar
+        ) {
+            return StaticResult::Unknown;
+        }
+    }
+    let dimensions = |node: &Node| match run_static_analysis_on_node(node) {
+        StaticResult::Scalar => Some((1, 1)),
+        StaticResult::Array(n, m) | StaticResult::Range(n, m) => Some((n, m)),
+        StaticResult::Unknown => None,
+    };
+    match (dimensions(lookup), dimensions(result)) {
+        // A vector and a result of the same size: a single value
+        (Some(lookup), Some(result)) if lookup == result && (lookup.0 == 1 || lookup.1 == 1) => {
+            StaticResult::Scalar
+        }
+        _ => StaticResult::Unknown,
+    }
+}
+
 // fn static_analysis_choose(_args: &[Node]) -> StaticResult {
 //     // We will always insert the @ in CHOOSE, but technically it is only needed if one of the elements is a range
 //     StaticResult::Unknown
@@ -2391,7 +2418,7 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Vstack => StaticResult::Unknown,
         Function::Wrapcols => StaticResult::Unknown,
         Function::Wraprows => StaticResult::Unknown,
-        Function::Xlookup => not_implemented(args),
+        Function::Xlookup => static_analysis_xlookup(args),
         Function::Xmatch => not_implemented(args),
         Function::Trimrange => StaticResult::Unknown,
         Function::Sort => StaticResult::Unknown,

@@ -261,7 +261,7 @@ impl<'a> Model<'a> {
 /// sorted search: a number with a number, a text with a text, a boolean with
 /// a boolean. Anything else, an empty cell or an error among them, is passed
 /// over.
-fn same_kind(value: &CalcResult, target: &CalcResult) -> bool {
+pub(crate) fn same_kind(value: &CalcResult, target: &CalcResult) -> bool {
     matches!(
         (value, target),
         (CalcResult::Number(_), CalcResult::Number(_))
