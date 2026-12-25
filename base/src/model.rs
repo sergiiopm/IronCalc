@@ -31,7 +31,7 @@ use crate::{
         format::{format_number, parse_formatted_number},
         lexer::is_likely_date_number_format,
     },
-    functions::Function,
+    functions::{date_and_time::parse_time_of_day, Function},
     implicit_intersection::implicit_intersection,
     language::{get_default_language, get_language, Language},
     locale::{get_default_locale, get_locale, Locale},
@@ -772,7 +772,11 @@ impl<'a> Model<'a> {
                 Some(stripped)
             }
         } else if let Some(stripped) = value.strip_prefix(['+', '-']) {
-            if stripped.is_empty() || self.cast_number(stripped).is_some() {
+            // "-4" is a number and "-4-2" a formula, although "4-2" is a date
+            if stripped.is_empty()
+                || self.cast_number(value).is_some()
+                || parse_time_of_day(stripped).is_some()
+            {
                 None
             } else {
                 Some(value)

@@ -5,5 +5,6 @@ mod common;
 mod encodeurl;
 mod regex_functions;
 mod string_format;
+pub(crate) mod text_to_number;
 mod textsplit;
 mod util;

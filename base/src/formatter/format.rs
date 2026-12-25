@@ -1359,7 +1359,7 @@ pub(crate) fn parse_formatted_number(
     Ok((f, None))
 }
 
-struct NumberOptions {
+pub(crate) struct NumberOptions {
     has_commas: bool,
     is_scientific: bool,
     decimal_digits: usize,
@@ -1367,7 +1367,7 @@ struct NumberOptions {
 
 // tries to parse 'value' as a number.
 // If it is a number it either uses commas as thousands separator or it does not
-fn parse_number(
+pub(crate) fn parse_number(
     value: &str,
     decimal_separator: char,
     group_separator: char,

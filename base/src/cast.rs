@@ -1,4 +1,4 @@
-use crate::functions::date_and_time::parse_time_of_day;
+use crate::functions::text::text_to_number::{parse_amount, parse_date_and_time};
 use crate::number_format::{number_to_text, parse_finite_number};
 use crate::{
     calc_result::{CalcResult, Range},
@@ -84,10 +84,17 @@ pub(crate) fn array_node_to_string(node: &ArrayNode) -> Result<String, Error> {
 }
 
 /// The number that a text stands for, if any: "12", " 1,200.5 ", "$5", "50%",
-/// "2024-02-29" or "12:00".
+/// "(5)", "1 1/2", "2024-02-29", "5 Jan" or "12:00".
 pub(crate) fn text_to_number(s: &str, locale: &Locale, date_system: DateSystem) -> Option<f64> {
-    if let Some(f) = parse_finite_number(s.trim()) {
-        return Some(f);
+    // "1.234" is 1234 if the dot is not the decimal separator
+    if locale.numbers.symbols.decimal == "." {
+        if let Some(f) = parse_finite_number(s.trim()) {
+            return Some(f);
+        }
+    }
+    // Most texts are not numbers
+    if !s.bytes().any(|b| b.is_ascii_digit()) {
+        return None;
     }
     let currency = &locale.currency.symbol;
     let mut currencies = vec!["$", "€"];
@@ -98,8 +105,17 @@ pub(crate) fn text_to_number(s: &str, locale: &Locale, date_system: DateSystem) 
     if let Ok((v, _number_format)) = parse_formatted_number(s, &currencies, locale, date_system) {
         return Some(v);
     }
-    // Or as a time of the day ("12:00", "3:30 PM")
-    parse_time_of_day(s)
+    // Or as one of the other texts that Excel takes as numbers
+    if let Some(f) = parse_amount(s, &currencies, locale) {
+        return Some(f);
+    }
+    // DATEVALUE and VALUE take the spaces around a date and "Feb 29, 2024".
+    // Elsewhere the spaces are an error, and the long date is one or not
+    // depending on the region of the PC.
+    if s.trim() != s || s.contains(", ") {
+        return None;
+    }
+    parse_date_and_time(s, locale, date_system).map(|(day, time)| day as f64 + time)
 }
 
 impl<'a> Model<'a> {

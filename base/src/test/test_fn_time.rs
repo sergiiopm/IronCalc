@@ -323,8 +323,8 @@ fn test_timevalue_function_errors() {
         ("A1", "=TIMEVALUE()"),                 // Wrong arg count
         ("A2", "=TIMEVALUE(\"14:30\", \"x\")"), // Wrong arg count
         ("B1", "=TIMEVALUE(\"invalid\")"),      // Invalid format
-        ("B2", "=TIMEVALUE(\"25:00\")"),        // Invalid hour
-        ("B3", "=TIMEVALUE(\"14:70\")"),        // Invalid minute
+        ("B2", "=TIMEVALUE(\"25:00\")"),        // 1:00 of the next day
+        ("B3", "=TIMEVALUE(\"14:70\")"),        // 15:10
         ("B4", "=TIMEVALUE(\"\")"),             // Empty string
         ("B5", "=TIMEVALUE(\"2PM\")"),          // Missing space (still unsupported)
     ]);
@@ -335,10 +335,12 @@ fn test_timevalue_function_errors() {
 
     // Invalid formats should return #VALUE!
     assert_eq!(model._get_text("B1"), *"#VALUE!");
-    assert_eq!(model._get_text("B2"), *"#VALUE!");
-    assert_eq!(model._get_text("B3"), *"#VALUE!");
     assert_eq!(model._get_text("B4"), *"#VALUE!");
     assert_eq!(model._get_text("B5"), *"#VALUE!"); // "2PM" no space - not supported
+
+    // Excel takes the hours and minutes beyond the limit
+    assert_eq!(model._get_text("B2"), *"0.041666667");
+    assert_eq!(model._get_text("B3"), *"0.631944444");
 }
 
 #[test]

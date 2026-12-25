@@ -1,3 +1,4 @@
+use super::text_to_number::parse_date_and_time;
 use crate::{
     arithmetic::{array_of_errors, bcast_idx},
     calc_result::CalcResult,
@@ -7,7 +8,7 @@ use crate::{
         token::Error,
         types::CellReferenceIndex,
     },
-    formatter::format::{format_number, format_text, parse_formatted_number},
+    formatter::format::{format_number, format_text},
     functions::{
         text::util::{lowercase, substitute, text_after, text_before, uppercase_char, Case},
         util::from_wildcard_to_regex,
@@ -1293,10 +1294,11 @@ impl<'a> Model<'a> {
         }
         match self.evaluate_node_in_context(&args[0], cell) {
             CalcResult::String(text) => {
-                let currencies = vec!["$", "€"];
-                if let Ok((value, _)) =
-                    parse_formatted_number(&text, &currencies, self.locale, self.date_system())
-                {
+                let value = self.cast_number(text.trim()).or_else(|| {
+                    parse_date_and_time(&text, self.locale, self.date_system())
+                        .map(|(day, time)| day as f64 + time)
+                });
+                if let Some(value) = value {
                     return CalcResult::Number(value);
                 };
                 CalcResult::Error {

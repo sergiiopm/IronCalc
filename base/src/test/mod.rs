@@ -91,6 +91,7 @@ mod test_sheets;
 mod test_statistical_functions;
 mod test_styles;
 mod test_sumsq;
+mod test_texts_as_numbers;
 mod test_trigonometric;
 mod test_true_false;
 mod test_unary_operators;

@@ -201,6 +201,7 @@ use crate::formatter::dates::ymd_to_serial;
 use crate::formatter::dates::DateError;
 use crate::formatter::dates::Ymd;
 use crate::formatter::dates::DATE_OUT_OF_RANGE_MESSAGE;
+use crate::functions::text::text_to_number::parse_date_and_time;
 use crate::types::DateSystem;
 use crate::{
     calc_result::CalcResult,
@@ -1449,7 +1450,10 @@ impl<'a> Model<'a> {
             Ok(s) => s,
             Err(e) => return e,
         };
-        match parse_time_string(&text) {
+        let time = parse_date_and_time(&text, self.locale, self.date_system())
+            .map(|(_, time)| time)
+            .or_else(|| parse_time_string(&text));
+        match time {
             Some(value) => CalcResult::Number(value),
             None => CalcResult::Error {
                 error: Error::VALUE,
@@ -1464,14 +1468,20 @@ impl<'a> Model<'a> {
             return CalcResult::new_args_number_error(cell);
         }
         match self.evaluate_node_in_context(&args[0], cell) {
-            CalcResult::String(s) => match parse_datevalue_text(&s, self.date_system()) {
-                Ok(n) => CalcResult::Number(n as f64),
-                Err(error) => CalcResult::Error {
-                    error,
-                    origin: cell,
-                    message: "Invalid date".to_string(),
-                },
-            },
+            CalcResult::String(s) => {
+                let date = parse_date_and_time(&s, self.locale, self.date_system())
+                    .map(|(date, _)| date)
+                    .ok_or(Error::VALUE)
+                    .or_else(|_| parse_datevalue_text(&s, self.date_system()));
+                match date {
+                    Ok(n) => CalcResult::Number(n as f64),
+                    Err(error) => CalcResult::Error {
+                        error,
+                        origin: cell,
+                        message: "Invalid date".to_string(),
+                    },
+                }
+            }
             CalcResult::Number(_) => CalcResult::Error {
                 error: Error::VALUE,
                 origin: cell,
