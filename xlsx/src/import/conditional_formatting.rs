@@ -354,7 +354,10 @@ fn parse_x14_expression_rule(
             dxfs.push(dxf);
             id
         }
-        None => 0,
+        None => {
+            dxfs.push(Dxf::default());
+            dxfs.len() as u32 - 1
+        }
     };
     Ok(CfRule::Formula {
         formula: format!("={formula}"),
@@ -423,6 +426,8 @@ pub(super) fn load_conditional_formatting(
 ) -> Result<Vec<ConditionalFormatting>, XlsxError> {
     let x14_data_bars = parse_x14_data_bars(ws, theme);
     let mut result = Vec::new();
+    // The format of the rules that do not have one.
+    let mut no_format = None;
 
     for cf in ws
         .children()
@@ -436,15 +441,26 @@ pub(super) fn load_conditional_formatting(
                 .unwrap_or("0")
                 .parse::<u32>()
                 .unwrap_or(0);
-            let dxf_id = cf_rule
-                .attribute("dxfId")
-                .and_then(|s| s.parse::<u32>().ok())
-                .unwrap_or(0);
             let stop_if_true = cf_rule.attribute("stopIfTrue") == Some("1");
 
             let cf_type = match cf_rule.attribute("type") {
                 Some(t) => t,
                 None => continue,
+            };
+
+            let dxf_id = match cf_rule
+                .attribute("dxfId")
+                .and_then(|s| s.parse::<u32>().ok())
+            {
+                Some(id) => id,
+                // Only used by rules that have no format of their own.
+                None if matches!(cf_type, "colorScale" | "dataBar" | "iconSet") => 0,
+                // Excel leaves it out of a rule without a format, like the ones that
+                // only stop the rules that follow them.
+                None => *no_format.get_or_insert_with(|| {
+                    dxfs.push(Dxf::default());
+                    dxfs.len() as u32 - 1
+                }),
             };
 
             let rule = match cf_type {
@@ -746,6 +762,8 @@ mod tests {
         XmlNode::parse_str(xml).expect("invalid test XML")
     }
 
+    use ironcalc_base::types::Fill;
+
     fn dummy_theme() -> Theme {
         Theme::default()
     }
@@ -819,6 +837,37 @@ mod tests {
             dxfs[0].fill.as_ref().map(|f| &f.color),
             Some(&Color::Rgb("#C6EFCE".to_string()))
         );
+    }
+
+    #[test]
+    fn test_rule_without_a_format() {
+        let xml = r#"<worksheet>
+            <conditionalFormatting sqref="A1:A5">
+                <cfRule type="expression" priority="1" stopIfTrue="1"><formula>A1=""</formula></cfRule>
+                <cfRule type="cellIs" operator="lessThan" priority="2" dxfId="0"><formula>0</formula></cfRule>
+                <cfRule type="containsBlanks" priority="3" stopIfTrue="1"><formula>LEN(TRIM(A1))=0</formula></cfRule>
+            </conditionalFormatting>
+        </worksheet>"#;
+        let mut dxfs = vec![Dxf {
+            fill: Some(Fill {
+                color: Color::Rgb("#FF0000".to_string()),
+            }),
+            ..Dxf::default()
+        }];
+        let rules = load_conditional_formatting(&parse_ws(xml), &dummy_theme(), &mut dxfs).unwrap();
+        // The two of them share an empty format, which is not the first one of the file.
+        assert_eq!(dxfs.len(), 2);
+        assert_eq!(dxfs[1], Dxf::default());
+        assert!(matches!(
+            rules[0].cf_rule,
+            CfRule::Formula {
+                dxf_id: 1,
+                stop_if_true: true,
+                ..
+            }
+        ));
+        assert!(matches!(rules[1].cf_rule, CfRule::CellIs { dxf_id: 0, .. }));
+        assert!(matches!(rules[2].cf_rule, CfRule::Blanks { dxf_id: 1, .. }));
     }
 
     #[test]
