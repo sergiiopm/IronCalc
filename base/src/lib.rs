@@ -56,6 +56,7 @@ mod conditional_formatting;
 mod constants;
 mod cut_paste;
 mod evaluation;
+mod formula_value;
 mod functions;
 mod implicit_intersection;
 pub mod links;
@@ -75,6 +76,7 @@ mod test;
 #[cfg(any(test, feature = "mock_time"))]
 pub mod mock_time;
 
+pub use formula_value::FormulaValue;
 pub use locale::get_supported_locales;
 pub use merged_cells::MergeStructure;
 pub use model::get_milliseconds_since_epoch;

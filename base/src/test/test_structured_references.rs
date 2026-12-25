@@ -168,3 +168,18 @@ fn indirect() {
         (r#"SUM(INDIRECT("Cells",FALSE))"#, "3"),
     ]);
 }
+
+#[test]
+fn names_follow_the_tables() {
+    let mut model = model_with_a_table();
+    model
+        .set_user_input(0, 20, 5, "=SUM(OneColumn)".to_string())
+        .unwrap();
+    model.evaluate();
+    assert_eq!(model.get_formatted_cell_value(0, 20, 5).unwrap(), "60");
+    let mut tables = model.workbook.tables.clone();
+    tables.get_mut("Sales").unwrap().reference = "A2:C5".to_string();
+    model.set_tables(tables);
+    model.evaluate();
+    assert_eq!(model.get_formatted_cell_value(0, 20, 5).unwrap(), "30");
+}
