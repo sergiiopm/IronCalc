@@ -110,6 +110,16 @@ impl<'a> Model<'a> {
     }
 
     pub(crate) fn fn_if(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
+        match self.if_reference(args, cell) {
+            CalcResult::Range { left, right } if left == right => self.evaluate_cell(left),
+            result => result,
+        }
+    }
+
+    /// IF where a reference is expected. If what it chooses is a reference the
+    /// result is one too, also to a single cell: in `SUM(IF(A1,B1,C1))` a text
+    /// in B1 is ignored.
+    pub(crate) fn if_reference(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 2 && args.len() != 3 {
             return CalcResult::new_args_number_error(cell);
         }
@@ -129,9 +139,9 @@ impl<'a> Model<'a> {
                     Err(e) => return e,
                 };
                 return if b {
-                    self.evaluate_node_in_context(&args[1], cell)
+                    self.evaluate_node_with_reference(&args[1], cell)
                 } else if has_else {
-                    self.evaluate_node_in_context(&args[2], cell)
+                    self.evaluate_node_with_reference(&args[2], cell)
                 } else {
                     CalcResult::Boolean(false)
                 };

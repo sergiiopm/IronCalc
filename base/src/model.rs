@@ -451,6 +451,11 @@ impl<'a> Model<'a> {
                 Some(result) => result,
                 None => self.xlookup_reference(args, cell),
             },
+            // And so does IF if it chooses one
+            Node::FunctionKind {
+                kind: Function::If,
+                args,
+            } => self.if_reference(args, cell),
             // A defined name that stands for a reference is that reference,
             // to a single cell as well
             Node::DefinedNameKind { name, scope, .. } => {

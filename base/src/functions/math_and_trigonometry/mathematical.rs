@@ -346,32 +346,9 @@ impl<'a> Model<'a> {
 
         let mut result = 0.0;
         for arg in args {
-            // Handle reference special case. Behaviour of a reference is equivalent to a range of one cell.
-            let arg = match arg {
-                Node::ReferenceKind {
-                    column,
-                    absolute_column,
-                    row,
-                    absolute_row,
-                    sheet_index,
-                    sheet_name,
-                } => &Node::RangeKind {
-                    sheet_name: sheet_name.clone(),
-                    sheet_index: *sheet_index,
-                    absolute_row1: *absolute_row,
-                    absolute_column1: *absolute_column,
-                    row1: *row,
-                    column1: *column,
-                    absolute_row2: *absolute_row,
-                    absolute_column2: *absolute_column,
-                    row2: *row,
-                    column2: *column,
-                },
-                _ => arg,
-            };
-
-            // SUM takes a union of references, `SUM((A1:A3,C1:C3))`
-            match self.evaluate_node_or_union(arg, cell) {
+            // A reference stays a reference, also to a single cell. SUM takes a
+            // union of them too, `SUM((A1:A3,C1:C3))`
+            match self.evaluate_reference_or_union(arg, cell) {
                 CalcResult::Range { left, right } => match self.sum_of_range(left, right, cell) {
                     Ok(value) => result += value,
                     Err(error) => return error,
@@ -423,77 +400,9 @@ impl<'a> Model<'a> {
         if args.is_empty() {
             return CalcResult::new_args_number_error(cell);
         }
-
         let mut result = 0.0;
-        for arg in args {
-            match self.evaluate_node_in_context(arg, cell) {
-                CalcResult::Number(value) => result += value * value,
-                CalcResult::Range { left, right } => {
-                    if left.sheet != right.sheet {
-                        return CalcResult::new_error(
-                            Error::VALUE,
-                            cell,
-                            "Ranges are in different sheets".to_string(),
-                        );
-                    }
-                    // TODO: We should do this for all functions that run through ranges
-                    // Running cargo test for the ironcalc takes around .8 seconds with this speedup
-                    // and ~ 3.5 seconds without it. Note that once properly in place sheet.dimension should be almost a noop
-                    let row1 = left.row;
-                    let mut row2 = right.row;
-                    let column1 = left.column;
-                    let mut column2 = right.column;
-                    match self.clip_to_used_area(left.sheet, row1, column1, row2, column2) {
-                        Ok((r, c)) => {
-                            row2 = r;
-                            column2 = c;
-                        }
-                        Err(message) => return CalcResult::new_error(Error::ERROR, cell, message),
-                    }
-                    for row in row1..row2 + 1 {
-                        for column in column1..(column2 + 1) {
-                            match self.evaluate_cell(CellReferenceIndex {
-                                sheet: left.sheet,
-                                row,
-                                column,
-                            }) {
-                                CalcResult::Number(value) => {
-                                    result += value * value;
-                                }
-                                error @ CalcResult::Error { .. } => return error,
-                                _ => {
-                                    // We ignore booleans and strings
-                                }
-                            }
-                        }
-                    }
-                }
-                CalcResult::Array(array) => {
-                    for row in array {
-                        for value in row {
-                            match value {
-                                ArrayNode::Number(value) => {
-                                    result += value * value;
-                                }
-                                ArrayNode::Error(error) => {
-                                    return CalcResult::Error {
-                                        error,
-                                        origin: cell,
-                                        message: "Error in array".to_string(),
-                                    }
-                                }
-                                _ => {
-                                    // We ignore booleans and strings
-                                }
-                            }
-                        }
-                    }
-                }
-                error @ CalcResult::Error { .. } => return error,
-                _ => {
-                    // We ignore booleans and strings
-                }
-            };
+        if let Err(e) = self.for_each_value(args, cell, |f| result += f * f) {
+            return e;
         }
         CalcResult::Number(result)
     }
@@ -512,93 +421,22 @@ impl<'a> Model<'a> {
     ///   referenced cell and errors are propagated.
     /// - **Args evaluating to CalcResult::Error**: Errors are propagated.
     pub(crate) fn fn_product(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
-        // A union of references, `(A1:A3,C1:C3)`, is taken area by area
-        let args = self.union_areas_as_arguments(args, cell);
-        let args: &[Node] = &args;
         if args.is_empty() {
             return CalcResult::new_args_number_error(cell);
         }
         let mut result = 1.0;
         let mut seen_value = false;
-
         for arg in args {
-            // Handle reference special case. Behaviour of a reference is equivalent to a range of one cell.
-            let arg = match arg {
-                Node::ReferenceKind {
-                    column,
-                    absolute_column,
-                    row,
-                    absolute_row,
-                    sheet_index,
-                    sheet_name,
-                } => &Node::RangeKind {
-                    sheet_name: sheet_name.clone(),
-                    sheet_index: *sheet_index,
-                    absolute_row1: *absolute_row,
-                    absolute_column1: *absolute_column,
-                    row1: *row,
-                    column1: *column,
-                    absolute_row2: *absolute_row,
-                    absolute_column2: *absolute_column,
-                    row2: *row,
-                    column2: *column,
-                },
-                _ => arg,
-            };
-            let cell_value = self.evaluate_node_in_context(arg, cell);
-
-            match cell_value {
-                CalcResult::Range { left, right } => {
-                    if left.sheet != right.sheet {
-                        return CalcResult::new_error(
-                            Error::VALUE,
-                            cell,
-                            "Ranges are in different sheets".to_string(),
-                        );
-                    }
-                    // TODO: We should do this for all functions that run through ranges. See fn_sum for more details
-                    let row1 = left.row;
-                    let mut row2 = right.row;
-                    let column1 = left.column;
-                    let mut column2 = right.column;
-                    match self.clip_to_used_area(left.sheet, row1, column1, row2, column2) {
-                        Ok((r, c)) => {
-                            row2 = r;
-                            column2 = c;
-                        }
-                        Err(message) => return CalcResult::new_error(Error::ERROR, cell, message),
-                    }
-                    for row in row1..row2 + 1 {
-                        for column in column1..(column2 + 1) {
-                            let cell_value = self.evaluate_cell(CellReferenceIndex {
-                                sheet: left.sheet,
-                                row,
-                                column,
-                            });
-
-                            match cell_value {
-                                CalcResult::Number(value) => {
-                                    seen_value = true;
-                                    result *= value;
-                                }
-                                error @ CalcResult::Error { .. } => return error,
-                                _ => {
-                                    // We ignore booleans and strings
-                                }
-                            }
-                        }
-                    }
-                }
-                error @ CalcResult::Error { .. } => return error,
-                calc_result => {
-                    seen_value = true;
-                    let cast_result = self.cast_to_number(calc_result, cell);
-                    match cast_result {
-                        Ok(f) => result *= f,
-                        Err(s) => return s,
-                    }
-                }
-            };
+            // Unlike in the other functions, an argument left out is not 0
+            if matches!(arg, Node::EmptyArgKind) {
+                continue;
+            }
+            if let Err(e) = self.for_each_value(std::slice::from_ref(arg), cell, |f| {
+                seen_value = true;
+                result *= f;
+            }) {
+                return e;
+            }
         }
         if !seen_value {
             return CalcResult::Number(0.0);

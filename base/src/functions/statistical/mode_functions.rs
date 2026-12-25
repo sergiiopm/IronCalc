@@ -14,8 +14,15 @@ impl<'a> Model<'a> {
     ) -> Result<Vec<f64>, CalcResult> {
         let mut values = Vec::new();
         for arg in args {
-            match self.evaluate_node_in_context(arg, cell) {
+            match self.evaluate_node_with_reference(arg, cell) {
                 CalcResult::Range { left, right } => {
+                    if left == right && matches!(self.evaluate_cell(left), CalcResult::EmptyCell) {
+                        return Err(CalcResult::new_error(
+                            Error::VALUE,
+                            cell,
+                            "Empty argument".to_string(),
+                        ));
+                    }
                     let v = self.values_from_used_range(left, right, cell)?;
                     values.extend(v.into_iter().flatten())
                 }
@@ -27,7 +34,14 @@ impl<'a> Model<'a> {
                     }
                 },
                 CalcResult::Number(n) => values.push(n),
-                CalcResult::EmptyCell | CalcResult::EmptyArg => {}
+                CalcResult::EmptyCell | CalcResult::EmptyArg => {
+                    return Err(CalcResult::new_error(
+                        Error::VALUE,
+                        cell,
+                        "Empty argument".to_string(),
+                    ))
+                }
+                error @ CalcResult::Error { .. } => return Err(error),
                 _ => {}
             }
         }
