@@ -7,7 +7,7 @@ use crate::{
         parser::{ArrayNode, Node},
         token::Error,
         types::CellReferenceIndex,
-        utils::number_to_column,
+        utils::{name_needs_quoting, number_to_column},
     },
     get_all_timezones,
     model::{Model, ParsedDefinedName},
@@ -320,10 +320,24 @@ impl<'a> Model<'a> {
                 }
             }
             arg => {
-                // Now it should be the name of a sheet
-                let sheet_name = match self.get_string(arg, cell) {
-                    Ok(s) => s,
-                    Err(e) => return e,
+                let sheet = |reference: CellReferenceIndex| {
+                    CalcResult::Number(reference.sheet as f64 + 1.0)
+                };
+                let sheet_name = match self.evaluate_reference_or_union(arg, cell) {
+                    CalcResult::Range { left, .. } => return sheet(left),
+                    CalcResult::Union(areas) => {
+                        return match areas.first() {
+                            Some(area) => sheet(area.left),
+                            None => {
+                                CalcResult::new_error(Error::NULL, cell, "Empty union".to_string())
+                            }
+                        }
+                    }
+                    // Now it should be the name of a sheet
+                    other => match self.cast_to_string(other, cell) {
+                        Ok(s) => s,
+                        Err(e) => return e,
+                    },
                 };
                 if let Some(sheet_index) = self.get_sheet_index_by_name(&sheet_name) {
                     return CalcResult::Number(sheet_index as f64 + 1.0);
@@ -384,10 +398,11 @@ impl<'a> Model<'a> {
             return CalcResult::new_args_number_error(cell);
         }
         if arg_count == 1 {
-            return CalcResult::Error {
-                error: Error::NIMPL,
-                origin: cell,
-                message: "Sheets function with an argument is not implemented".to_string(),
+            // There are no references to several sheets
+            return match self.evaluate_reference_or_union(&args[0], cell) {
+                CalcResult::Range { .. } => CalcResult::Number(1.0),
+                error @ CalcResult::Error { .. } => error,
+                _ => CalcResult::new_error(Error::NA, cell, "Expecting a reference".to_string()),
             };
         }
         let sheet_count = self.workbook.worksheets.len() as f64;
@@ -420,13 +435,6 @@ impl<'a> Model<'a> {
         };
         match info_type.as_str() {
             "ADDRESS" => {
-                if reference.sheet != cell.sheet {
-                    return CalcResult::Error {
-                        error: Error::NIMPL,
-                        origin: cell,
-                        message: "References to other sheets not implemented".to_string(),
-                    };
-                }
                 let column = match number_to_column(reference.column) {
                     Some(c) => c,
                     None => {
@@ -438,7 +446,20 @@ impl<'a> Model<'a> {
                     }
                 };
                 let address = format!("${}${}", column, reference.row);
-                CalcResult::String(address)
+                if reference.sheet == cell.sheet {
+                    return CalcResult::String(address);
+                }
+                // The address in another sheet has the workbook too
+                let sheet_name = match self.workbook.worksheet(reference.sheet) {
+                    Ok(worksheet) => &worksheet.name,
+                    Err(message) => return CalcResult::new_error(Error::REF, cell, message),
+                };
+                let sheet = format!("[{}.xlsx]{}", self.workbook.name, sheet_name);
+                if name_needs_quoting(sheet_name) || name_needs_quoting(&self.workbook.name) {
+                    let sheet = sheet.replace('\'', "''");
+                    return CalcResult::String(format!("'{sheet}'!{address}"));
+                }
+                CalcResult::String(format!("{sheet}!{address}"))
             }
             "COL" => CalcResult::Number(reference.column as f64),
             "COLOR" | "FORMAT" | "PARENTHESES" | "PREFIX" | "PROTECT" | "WIDTH" => {

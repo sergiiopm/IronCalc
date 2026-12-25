@@ -1131,67 +1131,22 @@ impl<'a> Model<'a> {
             }
             Err(s) => return s,
         };
-        let row_start = reference.left.row + rows;
-        let column_start = reference.left.column + cols;
-        let width;
-        let height;
-        if l == 4 {
-            height = match self.get_number(&args[3], cell) {
-                Ok(c) => {
-                    if c < 1.0 {
-                        c.ceil() as i32 - 1
-                    } else {
-                        c.floor() as i32 - 1
-                    }
-                }
-                Err(s) => return s,
-            };
-            width = reference.right.column - reference.left.column;
-        } else if l == 5 {
-            height = match self.get_number(&args[3], cell) {
-                Ok(c) => {
-                    if c < 1.0 {
-                        c.ceil() as i32 - 1
-                    } else {
-                        c.floor() as i32 - 1
-                    }
-                }
-                Err(s) => return s,
-            };
-            width = match self.get_number(&args[4], cell) {
-                Ok(c) => {
-                    if c < 1.0 {
-                        c.ceil() as i32 - 1
-                    } else {
-                        c.floor() as i32 - 1
-                    }
-                }
-                Err(s) => return s,
-            };
-        } else {
-            width = reference.right.column - reference.left.column;
-            height = reference.right.row - reference.left.row;
-        }
-        // This is what Excel does
-        if width == -1 || height == -1 {
-            return CalcResult::Error {
-                error: Error::REF,
-                origin: cell,
-                message: "Invalid reference".to_string(),
-            };
-        }
-        // NB: Excel documentation says that negative values of width and height are not valid
-        // but in practice they are valid. We follow the documentation and not Excel
-        if width < -1 || height < -1 {
-            return CalcResult::Error {
-                error: Error::VALUE,
-                origin: cell,
-                message: "width and height cannot be negative".to_string(),
-            };
-        }
-
-        let column_end = column_start + width;
-        let row_end = row_start + height;
+        // Without a height or a width, also if the argument is there but empty,
+        // they are the ones of the reference
+        let height = match self.offset_size(args.get(3), cell) {
+            Ok(height) => height.unwrap_or(reference.right.row - reference.left.row),
+            Err(e) => return e,
+        };
+        let width = match self.offset_size(args.get(4), cell) {
+            Ok(width) => width.unwrap_or(reference.right.column - reference.left.column),
+            Err(e) => return e,
+        };
+        let span = |start: i32, size: i32| {
+            let end = start.saturating_add(size);
+            (start.min(end), start.max(end))
+        };
+        let (row_start, row_end) = span(reference.left.row.saturating_add(rows), height);
+        let (column_start, column_end) = span(reference.left.column.saturating_add(cols), width);
         if row_start < 1 || row_end > LAST_ROW || column_start < 1 || column_end > LAST_COLUMN {
             return CalcResult::Error {
                 error: Error::REF,
@@ -1210,6 +1165,35 @@ impl<'a> Model<'a> {
             column: column_end,
         };
         CalcResult::Range { left, right }
+    }
+
+    /// How far the last row or column is from the first one for the height or
+    /// the width in an argument of OFFSET. None if it is omitted.
+    ///
+    /// A negative size goes up or to the left, contrary to the documentation of
+    /// Excel. Less than one, as 0.9, takes the previous row or column too.
+    fn offset_size(
+        &mut self,
+        arg: Option<&Node>,
+        cell: CellReferenceIndex,
+    ) -> Result<Option<i32>, CalcResult> {
+        let arg = match arg {
+            None | Some(Node::EmptyArgKind) => return Ok(None),
+            Some(arg) => arg,
+        };
+        let size = self.get_number(arg, cell)?;
+        if size == 0.0 {
+            return Err(CalcResult::new_error(
+                Error::REF,
+                cell,
+                "Invalid reference".to_string(),
+            ));
+        }
+        let size = size.trunc() as i32;
+        Ok(Some(match size {
+            0 => -1,
+            _ => size - size.signum(),
+        }))
     }
 
     // FORMULATEXT(reference)
