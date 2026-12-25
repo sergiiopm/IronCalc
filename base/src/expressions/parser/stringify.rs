@@ -1018,6 +1018,8 @@ fn stringify(
             format!("{}{}{}", side(left, false), kind, side(right, true))
         }
         OpPowerKind { left, right } => {
+            // Powers associate to the left: `(a^b)^c` is `a^b^c`. Without the
+            // parentheses a long chain is not a deep formula when it is parsed again.
             let x = match **left {
                 BooleanKind(_)
                 | NumberKind(_)
@@ -1029,6 +1031,9 @@ fn stringify(
                 | DefinedNameKind { .. }
                 | TableNameKind(_)
                 | NamedVariableKind { .. }
+                | OpPowerKind { .. }
+                | FunctionKind { .. }
+                | NamedFunctionKind { .. }
                 | OpUnionKind(_)
                 | WrongRangeKind { .. } => stringify(
                     left,
@@ -1042,9 +1047,6 @@ fn stringify(
                 | OpIntersectKind { .. }
                 | OpConcatenateKind { .. }
                 | OpProductKind { .. }
-                | OpPowerKind { .. }
-                | FunctionKind { .. }
-                | NamedFunctionKind { .. }
                 | LambdaDefKind { .. }
                 | LambdaCallKind { .. }
                 | ArrayKind(_)
@@ -1076,6 +1078,8 @@ fn stringify(
                 | DefinedNameKind { .. }
                 | TableNameKind(_)
                 | NamedVariableKind { .. }
+                | FunctionKind { .. }
+                | NamedFunctionKind { .. }
                 | OpUnionKind(_)
                 | WrongRangeKind { .. } => stringify(
                     right,
@@ -1090,8 +1094,6 @@ fn stringify(
                 | OpConcatenateKind { .. }
                 | OpProductKind { .. }
                 | OpPowerKind { .. }
-                | FunctionKind { .. }
-                | NamedFunctionKind { .. }
                 | LambdaDefKind { .. }
                 | LambdaCallKind { .. }
                 | ArrayKind(_)
