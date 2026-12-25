@@ -1,5 +1,5 @@
 use crate::arithmetic::bcast_idx;
-use crate::cast::{calc_result_to_array_node, NumberOrArray};
+use crate::cast::{calc_result_to_array_node, chosen_element, NumberOrArray};
 use crate::constants::{LAST_COLUMN, LAST_ROW};
 use crate::expressions::parser::ArrayNode;
 use crate::expressions::types::CellReferenceIndex;
@@ -1030,7 +1030,7 @@ impl<'a> Model<'a> {
                     .filter(|index| *index >= 1.0)
                     .and_then(|index| values.get(index as usize - 1));
                 result_row.push(match chosen {
-                    Some(array) => element(array, row, column),
+                    Some(array) => chosen_element(element(array, row, column)),
                     None => ArrayNode::Error(Error::VALUE),
                 });
             }

@@ -6,6 +6,7 @@ mod map_reduce;
 mod scan;
 mod switch;
 
+use crate::cast::chosen_element;
 use crate::{
     arithmetic::bcast_idx,
     calc_result::CalcResult,
@@ -195,7 +196,7 @@ impl<'a> Model<'a> {
                         },
                     },
                 };
-                row.push(node);
+                row.push(chosen_element(node));
             }
             output.push(row);
         }
@@ -281,7 +282,7 @@ impl<'a> Model<'a> {
                     None if is_handled(&Error::NA) => if_arg_at(&fallback_arg, r, c),
                     None => ArrayNode::Error(Error::NA),
                 };
-                row.push(node);
+                row.push(chosen_element(node));
             }
             output.push(row);
         }

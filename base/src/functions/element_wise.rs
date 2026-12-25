@@ -22,7 +22,7 @@
 use crate::{
     arithmetic::bcast_idx,
     calc_result::CalcResult,
-    cast::calc_result_to_array_node,
+    cast::{calc_result_to_array_node, chosen_element},
     expressions::{
         parser::{
             static_analysis::{
@@ -163,7 +163,11 @@ impl<'a> Model<'a> {
                 let value = match elements(&arguments, row, column) {
                     Some(args) => {
                         let value = self.call_function(kind, &args, cell);
-                        self.first_value(value)
+                        let value = self.first_value(value);
+                        match kind {
+                            Function::Ifs | Function::Switch => chosen_element(value),
+                            _ => value,
+                        }
                     }
                     None => ArrayNode::Error(Error::NA),
                 };

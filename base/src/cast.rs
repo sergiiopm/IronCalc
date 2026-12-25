@@ -67,6 +67,16 @@ pub(crate) fn calc_result_to_array_node(result: CalcResult) -> ArrayNode {
     }
 }
 
+/// An element of the array that IF, IFERROR, CHOOSE and the other functions
+/// that choose element by element give. An empty cell is 0 in it, so that
+/// `MIN(IF(A1:A9="x",B1:B9))` counts the empty cells of B1:B9.
+pub(crate) fn chosen_element(node: ArrayNode) -> ArrayNode {
+    match node {
+        ArrayNode::Empty => ArrayNode::Number(0.0),
+        node => node,
+    }
+}
+
 /// Converts a single array element to a string using the same rules as
 /// [`Model::cast_to_string`]. Errors propagate.
 pub(crate) fn array_node_to_string(node: &ArrayNode) -> Result<String, Error> {

@@ -20,6 +20,7 @@ mod test_degrees_radians;
 mod test_dynamic_formulas;
 mod test_ecma_ceiling;
 mod test_element_wise;
+mod test_empty_cells_in_arrays;
 mod test_error_propagation;
 mod test_fact_factdouble;
 mod test_floating_point_noise;
