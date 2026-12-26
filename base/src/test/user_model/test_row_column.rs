@@ -2,6 +2,7 @@
 
 use crate::{
     constants::{DEFAULT_COLUMN_WIDTH, DEFAULT_ROW_HEIGHT, LAST_COLUMN},
+    expressions::types::Area,
     test::{user_model::util::new_empty_user_model, util::new_empty_model},
     UserModel,
 };
@@ -156,21 +157,36 @@ fn simple_delete_row_no_style() {
 }
 
 #[test]
-fn row_heigh_increases_automatically() {
+fn typing_sets_no_row_height() {
     let mut model = new_empty_user_model();
+    model.set_user_input(0, 1, 1, "Two\nlines").unwrap();
+    model.set_user_input(0, 2, 1, "Large").unwrap();
+    let range = Area {
+        sheet: 0,
+        row: 2,
+        column: 1,
+        width: 1,
+        height: 1,
+    };
+    model.update_range_style(&range, "font.size", "28").unwrap();
+    model.set_user_input(0, 2, 1, "Larger").unwrap();
     assert_eq!(model.get_row_height(0, 1), Ok(DEFAULT_ROW_HEIGHT));
+    assert_eq!(model.get_row_height(0, 2), Ok(DEFAULT_ROW_HEIGHT));
 
-    // Entering a single line does not change the height
-    model
-        .set_user_input(0, 1, 1, "My home in Canada had horses")
-        .unwrap();
-    assert_eq!(model.get_row_height(0, 1), Ok(DEFAULT_ROW_HEIGHT));
+    let no_height_by_hand = |model: &UserModel| {
+        let rows = &model.model.workbook.worksheets[0].rows;
+        rows.iter().all(|row| !row.custom_height)
+    };
+    assert!(no_height_by_hand(&model));
+    model.undo().unwrap();
+    assert!(no_height_by_hand(&model));
+    model.redo().unwrap();
+    assert!(no_height_by_hand(&model));
 
-    // entering a two liner does:
-    model
-        .set_user_input(0, 1, 1, "My home in Canada had horses\nAnd monkeys!")
-        .unwrap();
-    assert_eq!(model.get_row_height(0, 1), Ok(38.0));
+    // The one set by hand stays.
+    model.set_rows_height(0, 1, 1, 60.0).unwrap();
+    model.set_user_input(0, 1, 1, "a\nb\nc\nd").unwrap();
+    assert_eq!(model.get_row_height(0, 1), Ok(60.0));
 }
 
 #[test]
