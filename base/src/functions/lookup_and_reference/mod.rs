@@ -9,7 +9,7 @@ use crate::{
 };
 
 use super::binary_search::{binary_search_on_array, same_kind, LookupVector};
-use super::util::{compare_values, from_wildcard_to_regex, result_matches_regex, values_are_equal};
+use super::util::{compare_values, from_wildcard_to_regex, result_matches_regex, WILDCARDS};
 
 mod address_areas;
 mod choosecols_chooserows;
@@ -164,6 +164,20 @@ fn lookup_index(
             l => Some(l as usize),
         }
     } else {
+        if let Some(area) = search_vector.indexed() {
+            match lookup_value {
+                CalcResult::Number(number) => {
+                    let found = area.numbers_between(*number, *number).first();
+                    return found.map(|(_, position)| *position as usize);
+                }
+                CalcResult::String(text) if !text.contains(WILDCARDS) => {
+                    let found = area.texts(&text.to_lowercase()).first();
+                    return found.map(|(_, position)| *position as usize);
+                }
+                _ => {}
+            }
+        }
+        // We apply linear search
         let result_matches: Box<dyn Fn(&CalcResult) -> bool> =
             if let CalcResult::String(s) = lookup_value {
                 if let Ok(reg) = from_wildcard_to_regex(&s.to_lowercase(), true) {
@@ -531,18 +545,7 @@ impl<'a> Model<'a> {
                 }
             }
             0 => {
-                // We apply linear search
-                let result_matches: Box<dyn Fn(&CalcResult) -> bool> =
-                    if let CalcResult::String(s) = &target {
-                        if let Ok(reg) = from_wildcard_to_regex(&s.to_lowercase(), true) {
-                            Box::new(move |x| result_matches_regex(x, &reg))
-                        } else {
-                            Box::new(move |_| false)
-                        }
-                    } else {
-                        Box::new(move |x| values_are_equal(x, &target))
-                    };
-                if let Some(l) = values.position(result_matches) {
+                if let Some(l) = lookup_index(&target, &values, false) {
                     return CalcResult::Number(l as f64 + 1.0);
                 }
                 CalcResult::Error {

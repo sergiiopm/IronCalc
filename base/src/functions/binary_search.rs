@@ -1,7 +1,9 @@
 use std::cmp::Ordering;
+use std::sync::Arc;
 
 use crate::{calc_result::CalcResult, expressions::types::CellReferenceIndex, model::Model};
 
+use super::read_area::ReadArea;
 use super::util::compare_values;
 
 static EMPTY_CELL: CalcResult = CalcResult::EmptyCell;
@@ -13,14 +15,17 @@ static EMPTY_CELL: CalcResult = CalcResult::EmptyCell;
 /// the length of the whole vector and `get` gives `EmptyCell` past what was
 /// read, so a search finds what it would have found had every cell been read.
 pub(crate) struct LookupVector {
-    values: Vec<CalcResult>,
+    values: Arc<ReadArea>,
     len: usize,
 }
 
 impl From<Vec<CalcResult>> for LookupVector {
     fn from(values: Vec<CalcResult>) -> Self {
         let len = values.len();
-        LookupVector { values, len }
+        LookupVector {
+            values: Arc::new(values.into()),
+            len,
+        }
     }
 }
 
@@ -31,6 +36,11 @@ impl LookupVector {
 
     pub(crate) fn get(&self, index: usize) -> &CalcResult {
         self.values.get(index).unwrap_or(&EMPTY_CELL)
+    }
+
+    /// What was read of the vector, if there is an index of it.
+    pub(crate) fn indexed(&self) -> Option<&ReadArea> {
+        self.values.is_kept().then_some(&*self.values)
     }
 
     /// The length of the vector up to and including its last cell that is not
@@ -202,7 +212,10 @@ impl<'a> Model<'a> {
         left: &CellReferenceIndex,
         right: &CellReferenceIndex,
         is_row_vector: bool,
-    ) -> Vec<CalcResult> {
+    ) -> Arc<ReadArea> {
+        if let Some(area) = self.read_again(*left, *right, true) {
+            return area;
+        }
         let n = if is_row_vector {
             right.row - left.row
         } else {
@@ -226,7 +239,7 @@ impl<'a> Model<'a> {
             });
             result.push(value);
         }
-        result
+        Arc::new(result.into())
     }
 
     /// The vector from `left` to `right` for a lookup function, read only as

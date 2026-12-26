@@ -1,6 +1,12 @@
+use std::sync::Arc;
+
 use crate::constants::{LAST_COLUMN, LAST_ROW};
+use crate::evaluation::Seen;
 use crate::expressions::types::CellReferenceIndex;
-use crate::functions::util::build_criteria;
+use crate::functions::read_area::ReadArea;
+use crate::functions::util::{build_criteria, criteria_candidates};
+use crate::locale::Locale;
+use crate::types::DateSystem;
 use crate::{
     calc_result::{CalcResult, Range},
     expressions::parser::Node,
@@ -8,8 +14,25 @@ use crate::{
     model::Model,
 };
 
-/// A compiled criterion predicate, as returned by `build_criteria`.
-type Criterion<'c> = Box<dyn Fn(&CalcResult) -> bool + 'c>;
+/// A criterion ready to be used.
+pub(crate) struct Criterion<'c> {
+    value: &'c CalcResult,
+    locale: &'c Locale,
+    date_system: DateSystem,
+    /// What `build_criteria` returns
+    is_met: Box<dyn Fn(&CalcResult) -> bool + 'c>,
+}
+
+impl<'c> Criterion<'c> {
+    fn new(value: &'c CalcResult, locale: &'c Locale, date_system: DateSystem) -> Self {
+        Criterion {
+            value,
+            locale,
+            date_system,
+            is_met: build_criteria(value, locale, date_system),
+        }
+    }
+}
 
 /// All the ranges of COUNTIFS, SUMIFS, and so on must have the same size.
 fn have_same_size(
@@ -31,6 +54,15 @@ fn have_same_size(
         cell,
         "The ranges have different sizes".to_string(),
     ))
+}
+
+/// The cell in a position of an area that starts in `left`, counting row by row.
+fn cell_at(left: CellReferenceIndex, columns: i32, at: usize) -> CellReferenceIndex {
+    CellReferenceIndex {
+        sheet: left.sheet,
+        row: left.row + (at / columns as usize) as i32,
+        column: left.column + (at % columns as usize) as i32,
+    }
 }
 
 impl<'a> Model<'a> {
@@ -57,7 +89,7 @@ impl<'a> Model<'a> {
                 Err(e) => return e,
             };
         let criterion = self.evaluate_node_in_context(criteria, cell);
-        let fn_criteria = [build_criteria(&criterion, self.locale, self.date_system())];
+        let fn_criteria = [Criterion::new(&criterion, self.locale, self.date_system())];
         let mut total = 0.0;
         let mut count = 0.0;
         if let Err(e) = self.run_ifs(
@@ -110,7 +142,7 @@ impl<'a> Model<'a> {
             return e;
         }
         for criterion in criteria.iter() {
-            fn_criteria.push(build_criteria(criterion, self.locale, self.date_system()));
+            fn_criteria.push(Criterion::new(criterion, self.locale, self.date_system()));
         }
 
         let mut total = 0.0;
@@ -157,57 +189,26 @@ impl<'a> Model<'a> {
             }
         }
 
-        for row in left_row..right_row + 1 {
-            if open_row && row > max_row {
-                // If the row is larger than the max row in the sheet then all cells are empty.
-                // We compute it only once
-                let mut is_true = true;
-                for fn_criterion in fn_criteria.iter() {
-                    if !fn_criterion(&CalcResult::EmptyCell) {
-                        is_true = false;
-                        break;
-                    }
-                }
-                if is_true {
-                    total += ((LAST_ROW - max_row) * (right_column - left_column + 1)) as f64;
-                }
-                break;
-            }
-            for column in left_column..right_column + 1 {
-                if open_column && column > max_column {
-                    // If the column is larger than the max column in the sheet then all cells are empty.
-                    // We compute it only once
-                    let mut is_true = true;
-                    for fn_criterion in fn_criteria.iter() {
-                        if !fn_criterion(&CalcResult::EmptyCell) {
-                            is_true = false;
-                            break;
-                        }
-                    }
-                    if is_true {
-                        total += (LAST_COLUMN - max_column) as f64;
-                    }
-                    break;
-                }
-                let mut is_true = true;
-                for case_index in 0..case_count {
-                    // We check if value in range n meets criterion n
-                    let range = &ranges[case_index];
-                    let fn_criterion = &fn_criteria[case_index];
-                    let value = self.evaluate_cell(CellReferenceIndex {
-                        sheet: range.left.sheet,
-                        row: range.left.row + row - first_range.left.row,
-                        column: range.left.column + column - first_range.left.column,
-                    });
-                    if !fn_criterion(&value) {
-                        is_true = false;
-                        break;
-                    }
-                }
-                if is_true {
-                    total += 1.0;
-                }
-            }
+        // The cells that are walked, and the ones beyond the used area, that are
+        // all empty: they are looked at only once.
+        let last_row = if open_row { max_row } else { right_row };
+        let last_column = if open_column {
+            max_column
+        } else {
+            right_column
+        };
+        let size = (last_row - left_row + 1, last_column - left_column + 1);
+        if let Err(e) = self.walk_ifs(ranges, &fn_criteria, size, |_, _| {
+            total += 1.0;
+            Ok(())
+        }) {
+            return e;
+        }
+        let is_met_by_empty = |criterion: &Criterion| (criterion.is_met)(&CalcResult::EmptyCell);
+        if (open_row || open_column) && fn_criteria.iter().all(is_met_by_empty) {
+            let rows = (right_row - left_row + 1) as f64;
+            let columns = (right_column - left_column + 1) as f64;
+            total += rows * columns - size.0 as f64 * size.1 as f64;
         }
         CalcResult::Number(total)
     }
@@ -244,7 +245,7 @@ impl<'a> Model<'a> {
         }
         have_same_size(&sum_range, ranges, cell)?;
         for criterion in criteria.iter() {
-            fn_criteria.push(build_criteria(criterion, self.locale, self.date_system()));
+            fn_criteria.push(Criterion::new(criterion, self.locale, self.date_system()));
         }
 
         self.run_ifs(&sum_range, ranges.as_slice(), &fn_criteria, cell, apply)
@@ -294,36 +295,112 @@ impl<'a> Model<'a> {
             Err(message) => return Err(CalcResult::new_error(Error::ERROR, cell, message)),
         }
 
-        for row in left_row..right_row + 1 {
-            for column in left_column..right_column + 1 {
-                let mut is_true = true;
-                for (range, fn_criterion) in ranges.iter().zip(fn_criteria.iter()) {
-                    // We check if value in range n meets criterion n
-                    let value = self.evaluate_cell(CellReferenceIndex {
-                        sheet: range.left.sheet,
-                        row: range.left.row + row - sum_range.left.row,
-                        column: range.left.column + column - sum_range.left.column,
-                    });
-                    if !fn_criterion(&value) {
-                        is_true = false;
-                        break;
+        let size = (right_row - left_row + 1, right_column - left_column + 1);
+        let last = CellReferenceIndex {
+            sheet: sum_range.left.sheet,
+            row: right_row,
+            column: right_column,
+        };
+        let values = self.read_again(sum_range.left, last, false);
+        self.walk_ifs(ranges, fn_criteria, size, |model, at| {
+            let v = model.value_at(&values, sum_range.left, size.1, at);
+            match v {
+                CalcResult::Number(n) => apply(n),
+                CalcResult::Error { .. } => return Err(v),
+                _ => {}
+            }
+            Ok(())
+        })
+    }
+
+    /// Goes, row by row, through the cells of an area of `size` (rows and columns)
+    /// and calls `on_match` with the position of the ones that meet all the
+    /// criteria. Each criterion has its range, of which only the top left cell
+    /// counts here. A cell of a range is only evaluated if the ranges before it
+    /// meet their criteria.
+    fn walk_ifs<F>(
+        &mut self,
+        ranges: &[Range],
+        criteria: &[Criterion<'_>],
+        size: (i32, i32),
+        mut on_match: F,
+    ) -> Result<(), CalcResult>
+    where
+        F: FnMut(&mut Self, usize) -> Result<(), CalcResult>,
+    {
+        let (rows, columns) = size;
+        if rows < 1 || columns < 1 {
+            return Ok(());
+        }
+        let areas: Vec<Option<Arc<ReadArea>>> = ranges
+            .iter()
+            .enumerate()
+            .map(|(index, range)| {
+                let last = CellReferenceIndex {
+                    sheet: range.left.sheet,
+                    row: range.left.row + rows - 1,
+                    column: range.left.column + columns - 1,
+                };
+                self.read_again(range.left, last, index == 0)
+            })
+            .collect();
+        // Where to look: the fewest cells that an index gives. The one of the first
+        // range can always be used, because its cells are all read. Another one
+        // leaves cells of the first ranges without being looked at, which makes no
+        // difference if they are settled and nobody has to know what was empty.
+        let is_free = !self.evaluation.record_reads && areas.iter().all(Option::is_some);
+        let candidates = areas
+            .iter()
+            .zip(criteria)
+            .take(if is_free { areas.len() } else { 1 })
+            .filter_map(|(area, c)| {
+                criteria_candidates(c.value, area.as_deref()?, c.locale, c.date_system)
+            })
+            .min_by_key(Vec::len);
+        let count = rows as usize * columns as usize;
+        let mut check = |model: &mut Self, at: usize| -> Result<(), CalcResult> {
+            for (index, (range, criterion)) in ranges.iter().zip(criteria).enumerate() {
+                let is_met = match &areas[index] {
+                    Some(area) => {
+                        let value = &area[at];
+                        if index > 0 && matches!(value, CalcResult::EmptyCell) {
+                            model.record_seen(cell_at(range.left, columns, at), Seen::Empty);
+                        }
+                        (criterion.is_met)(value)
                     }
-                }
-                if is_true {
-                    let v = self.evaluate_cell(CellReferenceIndex {
-                        sheet: sum_range.left.sheet,
-                        row,
-                        column,
-                    });
-                    match v {
-                        CalcResult::Number(n) => apply(n),
-                        CalcResult::Error { .. } => return Err(v),
-                        _ => {}
+                    None => {
+                        let value = model.evaluate_cell(cell_at(range.left, columns, at));
+                        (criterion.is_met)(&value)
                     }
+                };
+                if !is_met {
+                    return Ok(());
                 }
             }
+            on_match(model, at)
+        };
+        match candidates {
+            Some(candidates) => candidates.into_iter().try_for_each(|at| check(self, at)),
+            None => (0..count).try_for_each(|at| check(self, at)),
         }
-        Ok(())
+    }
+
+    /// The value in a position of an area that starts in `left`, from what was
+    /// read of it or evaluating the cell.
+    fn value_at(
+        &mut self,
+        area: &Option<Arc<ReadArea>>,
+        left: CellReferenceIndex,
+        columns: i32,
+        at: usize,
+    ) -> CalcResult {
+        let Some(area) = area else {
+            return self.evaluate_cell(cell_at(left, columns, at));
+        };
+        if matches!(area[at], CalcResult::EmptyCell) {
+            self.record_seen(cell_at(left, columns, at), Seen::Empty);
+        }
+        area[at].clone()
     }
 
     /// The range that is tested and the range of the values of SUMIF and
@@ -394,7 +471,7 @@ impl<'a> Model<'a> {
             Err(e) => return e,
         };
         let criterion = self.evaluate_node_in_context(criteria, cell);
-        let fn_criteria = [build_criteria(&criterion, self.locale, self.date_system())];
+        let fn_criteria = [Criterion::new(&criterion, self.locale, self.date_system())];
         let mut total = 0.0;
         match self.run_ifs(
             &sum_range,

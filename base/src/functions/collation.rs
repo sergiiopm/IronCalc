@@ -198,6 +198,21 @@ fn ignored(text: &str) -> Vec<(usize, u32)> {
     result
 }
 
+/// A key that is the same for two texts if `compare_texts` says that they are
+/// equal, and only then.
+pub(crate) fn text_key(text: &str) -> Vec<u32> {
+    let mut key: Vec<u32> = Weights::new(text)
+        .filter(|w| w.letter != 0)
+        .flat_map(|w| [w.letter, w.accent])
+        .collect();
+    // No letter is zero, so what follows is not taken for more letters
+    key.push(0);
+    for (letters, place) in ignored(text) {
+        key.extend([letters as u32, place]);
+    }
+    key
+}
+
 /// The order of two texts, without case, as Excel sorts them.
 pub(crate) fn compare_texts(left: &str, right: &str) -> Ordering {
     if left == right {

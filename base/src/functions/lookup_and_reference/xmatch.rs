@@ -3,6 +3,8 @@ use regex::Regex;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 use regex_lite::Regex;
 
+use std::sync::Arc;
+
 use crate::expressions::types::CellReferenceIndex;
 use crate::{
     calc_result::CalcResult, expressions::parser::Node, expressions::token::Error, model::Model,
@@ -13,6 +15,7 @@ use crate::functions::{
         binary_search_descending_or_greater, binary_search_descending_or_smaller,
         binary_search_or_greater, binary_search_or_smaller,
     },
+    read_area::ReadArea,
     util::{compare_values_blanks_last, from_wildcard_to_regex, result_matches_regex},
 };
 
@@ -37,7 +40,7 @@ enum MatchMode {
 /// or `None` if not found.
 fn linear_search(
     lookup_value: &CalcResult,
-    array: &[CalcResult],
+    array: &ReadArea,
     search_mode: &SearchMode,
     match_mode: MatchMode,
 ) -> Option<usize> {
@@ -53,6 +56,10 @@ fn linear_search(
 
     match match_mode {
         MatchMode::Exact => {
+            if let Some(ends) = array.ends_of_equals(lookup_value) {
+                let from_start = *search_mode == SearchMode::FirstToLast;
+                return ends.map(|(first, last)| if from_start { first } else { last });
+            }
             for i in 0..len {
                 let idx = item(i);
                 if compare_values_blanks_last(&array[idx], lookup_value) == 0 {
@@ -205,7 +212,7 @@ impl<'a> Model<'a> {
         // Materialise `lookup_array` into a one-dimensional vector of values.
         // It may be a range reference or an in-formula array constant `{…}`;
         // either way it must be a single row or single column.
-        let array: Vec<CalcResult> = match self.evaluate_node_in_context(&args[1], cell) {
+        let array: Arc<ReadArea> = match self.evaluate_node_in_context(&args[1], cell) {
             CalcResult::Range { left, right } => {
                 let is_col_vec = left.column == right.column;
                 let is_row_vec = left.row == right.row;
@@ -247,10 +254,12 @@ impl<'a> Model<'a> {
                         "lookup_array must be a single row or column".to_string(),
                     );
                 }
-                rows.iter()
+                let values: Vec<CalcResult> = rows
+                    .iter()
                     .flatten()
                     .map(|node| super::array_node_to_calc_result(node, cell))
-                    .collect()
+                    .collect();
+                Arc::new(values.into())
             }
             error @ CalcResult::Error { .. } => return error,
             _ => {

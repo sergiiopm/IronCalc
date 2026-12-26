@@ -46,6 +46,7 @@ use crate::calc_result::CalcResult;
 use crate::constants::{LAST_COLUMN, LAST_ROW};
 use crate::expressions::token::Error;
 use crate::expressions::types::CellReferenceIndex;
+use crate::functions::read_area::ReadAreas;
 use crate::model::Model;
 use crate::types::{ArrayKind, Cell, Worksheet};
 
@@ -400,6 +401,10 @@ pub(crate) struct Evaluation {
     /// Finding it walks every cell of the sheet, so it is found once a pass,
     /// and kept up to date as the pass writes cells (`note_cells_written`).
     pub(crate) used_areas: HashMap<u32, (i32, i32)>,
+    /// What the formulas that search a range have read of it (`read_area.rs`).
+    /// From the start of a pass to the end of the evaluation, with the
+    /// conditional formats, that read what the last pass left.
+    pub(crate) read_areas: ReadAreas,
     /// Set when the current pass must be abandoned. Every evaluation in
     /// progress then returns without storing anything.
     pub(crate) restart: Option<Restart>,
@@ -473,6 +478,7 @@ impl Default for Evaluation {
             seen: HashMap::default(),
             seen_ranges: Vec::new(),
             used_areas: HashMap::new(),
+            read_areas: ReadAreas::default(),
             restart: None,
             in_pass: false,
             record_reads: false,
@@ -556,6 +562,7 @@ impl<'a> Model<'a> {
         }
         self.evaluation.restarts_in_last_evaluation = log.restarts;
         self.evaluate_conditional_formatting();
+        self.evaluation.read_areas.restart(false);
     }
 
     /// Sets how many formulas deep the evaluation may recurse. A formula that
@@ -722,6 +729,7 @@ impl<'a> Model<'a> {
         state.seen_ranges.clear();
         // What an abandoned pass wrote is undone before the next one starts.
         state.used_areas.clear();
+        state.read_areas.restart(true);
         state.restart = None;
         state.depth = 0;
         state.unwinding = false;
@@ -1125,9 +1133,11 @@ impl<'a> Model<'a> {
     /// and every cell the pass writes, an array formula's or a spill's, is
     /// added to it (`note_cells_written`). A cell the pass removes is not
     /// taken away: an area that is too large only makes a walk visit cells
-    /// that are empty. Outside a pass it is found every time.
+    /// that are empty. It is also kept for the conditional formats that are evaluated
+    /// after the last pass. Outside an evaluation it is found every time.
     pub(crate) fn used_area(&mut self, sheet: u32) -> Result<(i32, i32), String> {
-        if self.evaluation.in_pass {
+        let is_kept = self.evaluation.in_pass || self.evaluation.read_areas.is_on();
+        if is_kept {
             if let Some(&area) = self.evaluation.used_areas.get(&sheet) {
                 return Ok(area);
             }
@@ -1138,7 +1148,7 @@ impl<'a> Model<'a> {
             .map_err(|_| format!("Invalid worksheet index: '{sheet}'"))?
             .dimension();
         let area = (dimension.max_row, dimension.max_column);
-        if self.evaluation.in_pass {
+        if is_kept {
             self.evaluation.used_areas.insert(sheet, area);
         }
         Ok(area)

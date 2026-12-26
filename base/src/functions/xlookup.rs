@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use crate::{
     calc_result::CalcResult,
     cast::calc_result_to_array_node,
@@ -15,6 +17,7 @@ use super::{
         binary_search_or_greater, binary_search_or_smaller,
     },
     lookup_and_reference::array_node_to_calc_result,
+    read_area::ReadArea,
     util::{compare_values_blanks_last, from_wildcard_to_regex, result_matches_regex},
 };
 
@@ -37,7 +40,7 @@ enum MatchMode {
 // lookup_value in array, match_mode search_mode
 fn linear_search(
     lookup_value: &CalcResult,
-    array: &[CalcResult],
+    array: &ReadArea,
     search_mode: SearchMode,
     match_mode: MatchMode,
 ) -> Option<usize> {
@@ -46,6 +49,10 @@ fn linear_search(
     match match_mode {
         MatchMode::ExactMatch => {
             // exact match
+            if let Some(ends) = array.ends_of_equals(lookup_value) {
+                let from_start = search_mode == SearchMode::StartAtFirstItem;
+                return ends.map(|(first, last)| if from_start { first } else { last });
+            }
             for l in 0..length {
                 let index = if search_mode == SearchMode::StartAtFirstItem {
                     l
@@ -408,7 +415,7 @@ impl<'a> Model<'a> {
         &mut self,
         vector: LookupArgument,
         cell: CellReferenceIndex,
-    ) -> Result<Vec<CalcResult>, CalcResult> {
+    ) -> Result<Arc<ReadArea>, CalcResult> {
         match vector {
             LookupArgument::Range { left, right } => {
                 let (row, column) = self
@@ -422,11 +429,14 @@ impl<'a> Model<'a> {
                 };
                 Ok(self.prepare_array(&left, &right, is_column))
             }
-            LookupArgument::Array(array) => Ok(array
-                .iter()
-                .flatten()
-                .map(|value| array_node_to_calc_result(value, cell))
-                .collect()),
+            LookupArgument::Array(array) => {
+                let values: Vec<CalcResult> = array
+                    .iter()
+                    .flatten()
+                    .map(|value| array_node_to_calc_result(value, cell))
+                    .collect();
+                Ok(Arc::new(values.into()))
+            }
         }
     }
 }

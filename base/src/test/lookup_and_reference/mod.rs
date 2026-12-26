@@ -13,6 +13,7 @@ mod test_fn_wrapcols_wraprows;
 mod test_fn_xlookup_single_cell;
 mod test_fn_xlookup_xmatch_blank;
 mod test_fn_xmatch;
+mod test_lookups_together;
 mod test_lookups_with_arrays;
 mod test_references_as_in_excel;
 mod test_sorted_lookups_trailing_empty;

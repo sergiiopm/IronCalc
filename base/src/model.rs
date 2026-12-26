@@ -1702,6 +1702,13 @@ impl<'a> Model<'a> {
         for (_, r, c) in clears {
             worksheet.cell_clear_contents(r, c)?;
         }
+        self.evaluation.read_areas.forget((
+            sheet,
+            row,
+            column,
+            row + height - 1,
+            column + width - 1,
+        ));
         self.note_cells_written(sheet, row + height - 1, column + width - 1);
         Ok(None)
     }

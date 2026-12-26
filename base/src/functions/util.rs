@@ -4,6 +4,7 @@ use regex_lite as regex;
 use std::cmp::Ordering;
 
 use crate::functions::collation::compare_texts;
+use crate::functions::read_area::ReadArea;
 use crate::{
     calc_result::CalcResult,
     cast::text_to_number,
@@ -12,6 +13,10 @@ use crate::{
     number_format::compare_with_excel_precision,
     types::DateSystem,
 };
+
+/// The characters that make a pattern of a text. `~` takes the meaning off the
+/// others.
+pub(crate) const WILDCARDS: [char; 3] = ['*', '?', '~'];
 
 fn error_sort_rank(e: &Error) -> u8 {
     match e {
@@ -23,24 +28,6 @@ fn error_sort_rank(e: &Error) -> u8 {
         Error::NUM => 6,
         Error::NA => 7,
         _ => 8,
-    }
-}
-
-/// This test for exact match (modulo case).
-///   * strings are not cast into bools or numbers
-///   * empty cell is not cast into empty string or zero
-pub(crate) fn values_are_equal(left: &CalcResult, right: &CalcResult) -> bool {
-    match (left, right) {
-        (CalcResult::Number(value1), CalcResult::Number(value2)) => value1 == value2,
-        (CalcResult::String(value1), CalcResult::String(value2)) => {
-            let value1 = value1.to_uppercase();
-            let value2 = value2.to_uppercase();
-            value1 == value2
-        }
-        (CalcResult::Boolean(value1), CalcResult::Boolean(value2)) => value1 == value2,
-        (CalcResult::EmptyCell, CalcResult::EmptyCell) => true,
-        // NOTE: Errors and Ranges are not covered
-        (_, _) => false,
     }
 }
 
@@ -232,12 +219,13 @@ impl Comparison {
     }
 }
 
-/// Whether a text is the number `target`: "7", " 7", "700%" and "$7" are 7.
-fn text_is_number(text: &str, target: f64, locale: &Locale, date_system: DateSystem) -> bool {
+/// The number that a text looks like: "7", " 7", "700%" and "$7" are 7.
+fn text_as_number(text: &str, locale: &Locale, date_system: DateSystem) -> Option<f64> {
     // Most texts are not numbers, and this is much cheaper than parsing them
-    text.contains(|c: char| c.is_ascii_digit())
-        && text_to_number(text, locale, date_system)
-            .is_some_and(|number| (number - target).abs() < f64::EPSILON)
+    if !text.contains(|c: char| c.is_ascii_digit()) {
+        return None;
+    }
+    text_to_number(text, locale, date_system)
 }
 
 /// Compares with a number. Only an equality takes texts that look like numbers:
@@ -258,7 +246,8 @@ fn number_criteria<'a>(
             Comparison::GreaterOrEqual => *f >= target,
         },
         CalcResult::String(s) if comparison == Comparison::Equal => {
-            text_is_number(s, target, locale, date_system)
+            text_as_number(s, locale, date_system)
+                .is_some_and(|number| (number - target).abs() < f64::EPSILON)
         }
         _ => comparison == Comparison::NotEqual,
     })
@@ -291,7 +280,7 @@ fn text_criteria<'a>(
     target: &'a str,
 ) -> Box<dyn Fn(&CalcResult) -> bool + 'a> {
     let is_equality = matches!(comparison, Comparison::Equal | Comparison::NotEqual);
-    if is_equality && target.contains(['*', '?', '~']) {
+    if is_equality && target.contains(WILDCARDS) {
         let wanted = comparison == Comparison::Equal;
         return match from_wildcard_to_regex(&target.to_lowercase(), true) {
             Ok(reg) => Box::new(move |x| result_matches_regex(x, &reg) == wanted),
@@ -307,6 +296,55 @@ fn text_criteria<'a>(
         },
         _ => comparison == Comparison::NotEqual,
     })
+}
+
+/// Where the values that meet a criterion can be in an area, in order, if its
+/// index can tell. Every value that meets it is there, but there can be others:
+/// `build_criteria` is what decides.
+pub(crate) fn criteria_candidates(
+    value: &CalcResult,
+    area: &ReadArea,
+    locale: &Locale,
+    date_system: DateSystem,
+) -> Option<Vec<usize>> {
+    if !area.is_kept() {
+        return None;
+    }
+    let number = match value {
+        CalcResult::Number(number) => *number,
+        CalcResult::String(s) => {
+            let (comparison, target) = Comparison::split(s);
+            if comparison != Comparison::Equal || target.is_empty() {
+                return None;
+            }
+            match text_to_number(target, locale, date_system) {
+                Some(number) => number,
+                None => {
+                    let is_other = target.contains(WILDCARDS)
+                        || target.to_lowercase().parse::<bool>().is_ok()
+                        || get_error_by_english_name(target).is_some();
+                    if is_other {
+                        return None;
+                    }
+                    let found = area.texts(&target.to_lowercase());
+                    return Some(found.iter().map(|(_, at)| *at as usize).collect());
+                }
+            }
+        }
+        _ => return None,
+    };
+    let (first, last) = (number - f64::EPSILON, number + f64::EPSILON);
+    let texts = area.text_numbers_between(first, last, |text| {
+        text_as_number(text, locale, date_system)
+    });
+    let mut found: Vec<usize> = area
+        .numbers_between(first, last)
+        .iter()
+        .chain(texts)
+        .map(|(_, at)| *at as usize)
+        .collect();
+    found.sort_unstable();
+    Some(found)
 }
 
 /// This returns a function (closure) of signature fn(&CalcResult) -> bool
