@@ -16,6 +16,7 @@ mod test_legacy_formulas;
 mod test_let;
 mod test_locales;
 mod test_move_formula;
+mod test_nested_operators;
 mod test_partial_parsing;
 mod test_ranges;
 mod test_stringify;
