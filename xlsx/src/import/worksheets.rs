@@ -18,8 +18,8 @@ use ironcalc_base::{
         utils::{column_to_number, is_valid_column_number, is_valid_row, parse_reference_a1},
     },
     types::{
-        ArrayKind, Cell, Col, Color, Comment, DefinedName, Dxf, FormulaValue, Link, MergedCell,
-        SheetState, SpillValue, StoredFormula, Table, Theme, Worksheet,
+        ArrayKind, Cell, Col, Color, Comment, DateSystem, DefinedName, Dxf, FormulaValue, Link,
+        MergedCell, SheetState, SpillValue, StoredFormula, Table, Theme, Worksheet,
     },
 };
 use thiserror::Error;
@@ -29,6 +29,7 @@ use crate::error::XlsxError;
 use super::{
     auto_filter::load_auto_filter,
     conditional_formatting::load_conditional_formatting,
+    dates::iso_date_to_serial,
     shared_strings::{decode_xlsx_escapes, SharedStringTable},
     sheet_data::{read_sheet_data, SheetDataXml},
     tables::load_table,
@@ -488,6 +489,7 @@ pub(super) fn get_cell_from_excel(
     rich_text_inline: Option<String>,
     anchor_cell: Option<(i32, i32)>,
     array_kind: CellArrayKind,
+    date_system: DateSystem,
 ) -> Cell {
     // Possible cell types:
     // 18.18.11 ST_CellType (Cell Type)
@@ -573,11 +575,26 @@ pub(super) fn get_cell_from_excel(
                 }
             }
             "d" => {
-                // Not implemented
-                println!("Invalid type (d) in {sheet_name}!{cell_ref}");
-                Cell::ErrorCell {
-                    ei: Error::NIMPL,
-                    s: cell_style,
+                // <c r="A2" s="6" t="d"><v>2027-01-01T00:00:00.000Z</v></c>
+                let text = cell_value.unwrap_or("").trim();
+                match (iso_date_to_serial(text, date_system), anchor_cell) {
+                    (Some(v), None) => Cell::NumberCell { v, s: cell_style },
+                    (Some(v), Some(a)) => Cell::SpillCell {
+                        v: SpillValue::Number(v),
+                        s: cell_style,
+                        a,
+                    },
+                    (None, None) if text.is_empty() => Cell::EmptyCell { s: cell_style },
+                    // Not a date, or one that the date system does not have
+                    (None, None) => Cell::ErrorCell {
+                        ei: Error::VALUE,
+                        s: cell_style,
+                    },
+                    (None, Some(a)) => Cell::SpillCell {
+                        v: SpillValue::Error(Error::VALUE),
+                        s: cell_style,
+                        a,
+                    },
                 }
             }
             "inlineStr" => {
@@ -653,13 +670,23 @@ pub(super) fn get_cell_from_excel(
                 )))
             }
             "d" => {
-                // Not implemented
-                println!("Invalid type (d) in {sheet_name}!{cell_ref}");
-                make_cell(FormulaValue::new_error(
-                    Error::NIMPL,
-                    format!("{sheet_name}!{cell_ref}"),
-                    Error::NIMPL.to_string(),
-                ))
+                let text = cell_value.unwrap_or("").trim();
+                match iso_date_to_serial(text, date_system) {
+                    Some(serial) => make_cell(FormulaValue::Number(serial)),
+                    None => {
+                        // Without a result it is like any other formula that has none
+                        let error = if text.is_empty() {
+                            Error::ERROR
+                        } else {
+                            Error::VALUE
+                        };
+                        make_cell(FormulaValue::new_error(
+                            error.clone(),
+                            format!("{sheet_name}!{cell_ref}"),
+                            error.to_string(),
+                        ))
+                    }
+                }
             }
             "inlineStr" => {
                 // NB: This is untested, I don't know of any engine that uses inline strings in formulas
@@ -915,6 +942,7 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
     defined_names: Vec<DefinedNameS>,
     theme: &Theme,
     dxfs: &mut Vec<Dxf>,
+    date_system: DateSystem,
 ) -> Result<Worksheet, XlsxError> {
     let sheet_name = &settings.name;
     let sheet_id = settings.id;
@@ -937,6 +965,7 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
         &mut parser,
         shared_strings,
         value_metadata,
+        date_system,
     )?;
     let ws = &worksheet;
 
@@ -1021,6 +1050,7 @@ pub(super) fn load_sheets<R: Read + std::io::Seek>(
     value_metadata: &ValueMetadata,
     theme: &Theme,
     dxfs: &mut Vec<Dxf>,
+    date_system: DateSystem,
 ) -> Result<Vec<Worksheet>, XlsxError> {
     // load comments, tables and hyperlink relationships
     let mut sheet_rels = HashMap::new();
@@ -1069,6 +1099,7 @@ pub(super) fn load_sheets<R: Read + std::io::Seek>(
                 defined_names.clone(),
                 theme,
                 dxfs,
+                date_system,
             )?;
             sheets.push(s);
         }
